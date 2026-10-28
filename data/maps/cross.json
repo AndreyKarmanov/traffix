@@ -1,0 +1,18 @@
+{
+	"name": "Crossroads",
+	"nodes": [
+		{"id": "A", "pos": [0, 0]}
+	],
+	"roads": [
+		{"a": "A", "angle": -90, "length": 33},
+		{"a": "A", "angle": 0, "length": 33},
+		{"a": "A", "angle": 90, "length": 33},
+		{"a": "A", "angle": 180, "length": 33}
+	],
+	"houses": [
+		{"road": 0, "lane": "ba", "at": 15, "residents": 20},
+		{"road": 1, "lane": "ba", "at": 15, "residents": 20},
+		{"road": 2, "lane": "ba", "at": 15, "residents": 20},
+		{"road": 3, "lane": "ba", "at": 15, "residents": 20}
+	]
+}
