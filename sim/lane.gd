@@ -15,6 +15,7 @@ var to_node = null
 var to_arm := -1
 var opposite = null
 var cars: Array = []
+var speed_mult := 1.0
 
 
 func setup(p_start: Vector2, p_end: Vector2) -> void:
@@ -43,13 +44,21 @@ func insert_car(car) -> void:
 	cars.insert(i, car)
 
 
-## True if a car at `at_s` would be at least `spacing` from every car here.
-func has_room_at(at_s: float, spacing: float) -> bool:
+## True if a car at `at_s`, needing `gap` behind itself, fits among the cars here.
+func has_room_at(at_s: float, gap: float) -> bool:
 	for c in cars:
-		if absf(c.s - at_s) < spacing:
+		if c.s >= at_s:
+			if c.s - at_s < c.gap_behind:
+				return false
+		elif at_s - c.s < gap:
 			return false
 	return true
 
 
 func tail_s() -> float:
 	return INF if cars.is_empty() else cars.back().s
+
+
+## Where the front of a car joining at the start of this lane may be at most.
+func tail_room() -> float:
+	return INF if cars.is_empty() else cars.back().s - cars.back().gap_behind

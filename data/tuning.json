@@ -1,12 +1,39 @@
 {
-	"car_speed": 6.0,
-	"car_length": 2.6,
-	"car_spacing": 3.0,
-	"box_size": 6.0,
-	"spawn_interval": 2.0,
-	"red_light_limit": 8.0,
-	"clearance_time": 0.5,
-	"lives": 3,
-	"max_backlog": 4,
-	"house_residents": 20
+ "car_speed": 8.0,
+ "car_length": 3.4,
+ "car_spacing": 4.0,
+ "box_size": 6.0,
+ "spawn_interval": 2.0,
+ "red_light_limit": 8.0,
+ "clearance_time": 0.25,
+ "lives": 3,
+ "max_backlog": 4,
+ "house_residents": 20,
+ "car_types": [
+  {
+   "id": "car",
+   "weight": 14,
+   "speed": 1.0,
+   "length": 1.0
+  },
+  {
+   "id": "fast",
+   "weight": 3,
+   "speed": 1.5,
+   "length": 1.0
+  },
+  {
+   "id": "slow",
+   "weight": 3,
+   "speed": 0.65,
+   "length": 1.0
+  },
+  {
+   "id": "truck",
+   "weight": 2,
+   "speed": 0.7,
+   "length": 1.5,
+   "delivery": true
+  }
+ ]
 }

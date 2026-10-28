@@ -134,8 +134,7 @@ static func validate(net: Dictionary) -> Array:
 
 
 static func _arm_angle(dir: Vector2) -> float:
-	var a := dir.angle()
-	return PI if a < -PI + 0.0001 else a
+	return Geo.arm_angle(dir)
 
 
 static func _add_incident(incident: Dictionary, node_id: int, road: int, dir: Vector2) -> void:

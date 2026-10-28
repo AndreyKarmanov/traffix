@@ -1,63 +1,55 @@
 extends Node2D
-## Owns the sim, feeds it real time and player input. No game rules here.
+## Owns the run, feeds it real time. No game rules here.
 
-const World = preload("res://sim/world.gd")
+const Run = preload("res://sim/run.gd")
 const Tuning = preload("res://sim/tuning.gd")
 const MapBuilder = preload("res://sim/map_builder.gd")
 
-const MAPS := ["res://data/maps/cross.json", "res://data/maps/town.json"]
+const MapGenerator = preload("res://sim/map_generator.gd")
 
-var world
+# "" means a freshly generated random map
+const MAPS := ["", "res://data/maps/town.json", "res://data/maps/cross.json"]
+
+var run
 var _seed := 1
 var _map_idx := 0
-var _phase := World.Phase.NORMAL
+var _best := 0
+var _recorded := false
+
+const BEST_PATH := "user://best.txt"
 
 
 func _ready() -> void:
-	_new_game()
+	var f := FileAccess.open(BEST_PATH, FileAccess.READ)
+	if f != null:
+		_best = int(f.get_as_text())
+	new_game()
 
 
-func _new_game() -> void:
+func new_game() -> void:
 	_seed += 1
-	world = World.new(Tuning.load_default(), _seed, MapBuilder.load_file(MAPS[_map_idx]))
-	world.set_phase(_phase)
-	$WorldView.world = world
+	var map: Dictionary = MapGenerator.generate(_seed * 7919) if MAPS[_map_idx] == "" else MapBuilder.load_file(MAPS[_map_idx])
+	run = Run.new(Tuning.load_default(), _seed, map)
+	$WorldView.world = run.world
+	_recorded = false
+	$Ui.setup(run, $WorldView, self, _best)
 
 
 func _process(delta: float) -> void:
-	world.advance(minf(delta, 0.1))
+	run.advance(minf(delta, 0.1))
+	if run.state == Run.State.OVER and not _recorded:
+		_recorded = true
+		if run.world.score() > _best:
+			_best = run.world.score()
+			var f := FileAccess.open(BEST_PATH, FileAccess.WRITE)
+			if f != null:
+				f.store_string(str(_best))
 
 
-func _tap_near(screen_pos: Vector2) -> void:
-	var id: int = world.nearest_tappable($WorldView.screen_to_world(screen_pos))
-	if id >= 0:
-		world.tap_light(id)
-
-
-func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo:
-		match event.keycode:
-			KEY_SPACE:
-				_tap_near(get_viewport().get_mouse_position())
-			KEY_1, KEY_2, KEY_3:
-				_phase = event.keycode - KEY_1
-				world.set_phase(_phase)
-			KEY_R:
-				_new_game()
-			KEY_M:
-				_map_idx = (_map_idx + 1) % MAPS.size()
-				_new_game()
-		return
-	var tap_pos := Vector2.ZERO
-	var tapped := false
-	if event is InputEventMouseButton and event.pressed:
-		tap_pos = event.position
-		tapped = true
-	elif event is InputEventScreenTouch and event.pressed:
-		tap_pos = event.position
-		tapped = true
-	if tapped:
-		if world.is_game_over():
-			_new_game()
-		else:
-			_tap_near(tap_pos)
+func _unhandled_key_input(event: InputEvent) -> void:
+	if event.pressed and not event.echo:
+		if event.keycode == KEY_R:
+			new_game()
+		elif event.keycode == KEY_M:
+			_map_idx = (_map_idx + 1) % MAPS.size()
+			new_game()

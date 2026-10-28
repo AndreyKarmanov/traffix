@@ -9,6 +9,7 @@ var home_lane = null
 var home_s := 0.0
 var residents := 0
 var at_home := 0
+var burst := false # early risers: next departure sends everyone at once
 var away := 0 # cars that left in the morning and have reached the outside
 
 

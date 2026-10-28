@@ -25,6 +25,19 @@ var dest_house = null # House or null (= outside edge)
 var wait_time := 0.0 # continuous time spent stopped
 var stopped := false
 
+var type_id := "car"
+var speed := 6.0 # own cruising speed
+var length := 3.4
+var gap_behind := 4.0 # front-to-front distance a follower must keep
+var burst := false # part of an early-risers group; exempt from backlog overflow
+var delivery := false # visits houses (dest_house) then leaves
+var dwell := 0.0 # time left stopped at a delivery house
+var deliveries := 0
+var total_wait := 0.0 # seconds spent stopped over the whole trip
+var urgent := false # an ambulance: short fuse, goes first at stop signs
+var crashed := false
+var crash_hp := 0 # taps left to clear a crash
+
 
 func next_lane():
 	return route[route_idx + 1] if route_idx + 1 < route.size() else null

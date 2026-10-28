@@ -4,6 +4,7 @@ extends RefCounted
 var points := PackedVector2Array()
 var cum := PackedFloat64Array()
 var length := 0.0
+var pass_dist := {} # roundabouts: arm index -> distance at which the path passes that arm
 
 
 static func from_bezier(p0: Vector2, c: Vector2, p1: Vector2, steps: int = 20):
@@ -15,6 +16,18 @@ static func from_bezier(p0: Vector2, c: Vector2, p1: Vector2, steps: int = 20):
 		if i > 0:
 			total += pt.distance_to(path.points[i - 1])
 		path.points.append(pt)
+		path.cum.append(total)
+	path.length = total
+	return path
+
+
+static func from_points(pts: Array):
+	var path = load("res://sim/path.gd").new()
+	var total := 0.0
+	for i in pts.size():
+		if i > 0:
+			total += pts[i].distance_to(pts[i - 1])
+		path.points.append(pts[i])
 		path.cum.append(total)
 	path.length = total
 	return path

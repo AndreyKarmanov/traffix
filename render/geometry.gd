@@ -16,11 +16,11 @@ static func front_pose(car) -> Dictionary:
 ## body sits half a car length behind it; a car at a stop line stays behind it.
 static func car_pose(car, tuning) -> Dictionary:
 	var pose := front_pose(car)
-	pose.pos = pose.pos - pose.heading * tuning.car_length / 2.0
+	pose.pos = pose.pos - pose.heading * car.length / 2.0
 	return pose
 
 
 ## Centre of a house, beside the road on the right of its departure lane.
 static func house_center(house, tuning) -> Vector2:
 	var lane = house.lane
-	return lane.point_at(house.lane_s) + Geo.right_of(lane.heading) * (tuning.box_size / 4.0 + 3.0)
+	return lane.point_at(house.lane_s) + Geo.right_of(lane.heading) * tuning.house_offset()

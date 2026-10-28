@@ -1,40 +1,181 @@
 {
-	"name": "Town",
-	"nodes": [
-		{"id": "A", "pos": [0, 0]},
-		{"id": "B", "pos": [40, 0]},
-		{"id": "C", "pos": [0, 40]},
-		{"id": "D", "pos": [40, 40]},
-		{"id": "F", "pos": [80, -10]},
-		{"id": "H", "pos": [-20, 60]}
-	],
-	"roads": [
-		{"a": "A", "b": "B"},
-		{"a": "A", "b": "C"},
-		{"a": "B", "b": "D"},
-		{"a": "C", "b": "D"},
-		{"a": "B", "b": "F"},
-		{"a": "A", "angle": -90, "length": 33},
-		{"a": "A", "angle": 180, "length": 33},
-		{"a": "B", "angle": -90, "length": 33},
-		{"a": "D", "angle": 0, "length": 33},
-		{"a": "D", "angle": 90, "length": 33},
-		{"a": "C", "b": "H"},
-		{"a": "H", "angle": 90, "length": 30},
-		{"a": "F", "angle": 0, "length": 33},
-		{"a": "F", "angle": 90, "length": 33}
-	],
-	"houses": [
-		{"road": 5, "lane": "ba", "at": 14, "residents": 6},
-		{"road": 6, "lane": "ab", "at": 10, "residents": 6},
-		{"road": 0, "lane": "ab", "at": 15, "residents": 6},
-		{"road": 1, "lane": "ba", "at": 15, "residents": 6},
-		{"road": 2, "lane": "ab", "at": 15, "residents": 6},
-		{"road": 3, "lane": "ab", "at": 15, "residents": 6},
-		{"road": 8, "lane": "ba", "at": 14, "residents": 6},
-		{"road": 10, "lane": "ab", "at": 8, "residents": 6},
-		{"road": 11, "lane": "ab", "at": 10, "residents": 6},
-		{"road": 4, "lane": "ba", "at": 18, "residents": 6},
-		{"road": 13, "lane": "ba", "at": 12, "residents": 6}
-	]
+ "name": "Town",
+ "nodes": [
+  {
+   "id": "A",
+   "pos": [
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "id": "B",
+   "pos": [
+    32.0,
+    0.0
+   ]
+  },
+  {
+   "id": "C",
+   "pos": [
+    0.0,
+    32.0
+   ]
+  },
+  {
+   "id": "D",
+   "pos": [
+    32.0,
+    32.0
+   ]
+  },
+  {
+   "id": "F",
+   "pos": [
+    64.0,
+    -8.0
+   ]
+  },
+  {
+   "id": "H",
+   "pos": [
+    -16.0,
+    48.0
+   ]
+  }
+ ],
+ "roads": [
+  {
+   "a": "A",
+   "b": "B"
+  },
+  {
+   "a": "A",
+   "b": "C"
+  },
+  {
+   "a": "B",
+   "b": "D"
+  },
+  {
+   "a": "C",
+   "b": "D"
+  },
+  {
+   "a": "B",
+   "b": "F"
+  },
+  {
+   "a": "A",
+   "angle": -90,
+   "length": 26.4
+  },
+  {
+   "a": "A",
+   "angle": 180,
+   "length": 26.4
+  },
+  {
+   "a": "B",
+   "angle": -90,
+   "length": 26.4
+  },
+  {
+   "a": "D",
+   "angle": 0,
+   "length": 26.4
+  },
+  {
+   "a": "D",
+   "angle": 90,
+   "length": 26.4
+  },
+  {
+   "a": "C",
+   "b": "H"
+  },
+  {
+   "a": "H",
+   "angle": 90,
+   "length": 24.0
+  },
+  {
+   "a": "F",
+   "angle": 0,
+   "length": 26.4
+  },
+  {
+   "a": "F",
+   "angle": 90,
+   "length": 26.4
+  }
+ ],
+ "houses": [
+  {
+   "road": 5,
+   "lane": "ba",
+   "at": 11.2,
+   "residents": 6
+  },
+  {
+   "road": 6,
+   "lane": "ab",
+   "at": 8.0,
+   "residents": 6
+  },
+  {
+   "road": 0,
+   "lane": "ab",
+   "at": 12.0,
+   "residents": 6
+  },
+  {
+   "road": 1,
+   "lane": "ba",
+   "at": 12.0,
+   "residents": 6
+  },
+  {
+   "road": 2,
+   "lane": "ab",
+   "at": 12.0,
+   "residents": 6
+  },
+  {
+   "road": 3,
+   "lane": "ab",
+   "at": 12.0,
+   "residents": 6
+  },
+  {
+   "road": 8,
+   "lane": "ba",
+   "at": 11.2,
+   "residents": 6
+  },
+  {
+   "road": 10,
+   "lane": "ab",
+   "at": 6.4,
+   "residents": 6
+  },
+  {
+   "road": 11,
+   "lane": "ab",
+   "at": 8.0,
+   "residents": 6
+  },
+  {
+   "road": 4,
+   "lane": "ba",
+   "at": 14.4,
+   "residents": 6
+  },
+  {
+   "road": 13,
+   "lane": "ba",
+   "at": 9.6,
+   "residents": 6
+  }
+ ]
 }

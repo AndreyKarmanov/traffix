@@ -388,6 +388,6 @@ func test_advance_uses_fixed_steps() -> void:
 
 func test_tuning_loads_from_json() -> void:
 	var t = Tuning.load_default()
-	a.near(t.car_speed, 6.0)
+	a.near(t.car_speed, 8.0)
 	a.near(t.red_light_limit, 8.0)
 	a.near(t.spawn_interval, 2.0)
