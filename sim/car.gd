@@ -24,6 +24,7 @@ var dest_house = null # House or null (= outside edge)
 
 var wait_time := 0.0 # continuous time spent stopped
 var stopped := false
+var pace := 0.0 # current speed; builds up towards `speed` after a stop
 
 var type_id := "car"
 var speed := 6.0 # own cruising speed
@@ -34,7 +35,10 @@ var delivery := false # visits houses (dest_house) then leaves
 var dwell := 0.0 # time left stopped at a delivery house
 var deliveries := 0
 var total_wait := 0.0 # seconds spent stopped over the whole trip
-var urgent := false # an ambulance: short fuse, goes first at stop signs
+var urgent := false # an ambulance: must arrive before its deadline, goes first at stop signs
+var done := false # completed its trip or exploded
+var deadline := 0.0 # seconds an ambulance has left
+var deadline_max := 1.0
 var crashed := false
 var crash_hp := 0 # taps left to clear a crash
 

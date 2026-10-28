@@ -3,9 +3,9 @@ extends RefCounted
 ## A small jittered grid: a random connected set of roads between the grid points, and an exit
 ## road leaving the map from the outer sides. Houses are scattered later by World.
 
-const SPACING := 32.0
-const JITTER := 4.0
-const STUB_LENGTH := 26.4
+const SPACING := 40.0
+const JITTER := 7.0
+const STUB_LENGTH := 34.0
 const MIN_EXITS := 6
 const SIDES := [Vector2i(1, 0), Vector2i(0, 1)]
 
@@ -13,12 +13,11 @@ const SIDES := [Vector2i(1, 0), Vector2i(0, 1)]
 static func generate(seed_value: int) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
-	var cols := rng.randi_range(2, 3)
-	var rows := 2 if cols == 3 else rng.randi_range(2, 3)
-	if rng.randf() < 0.5:
-		var t := cols
-		cols = rows
-		rows = t
+	# mostly tall maps: the screen is portrait
+	var cols := 2
+	var rows := 3 if rng.randf() < 0.7 else 2
+	if rng.randf() < 0.15:
+		cols = 3
 
 	var nodes: Array = []
 	for y in rows:
@@ -101,7 +100,7 @@ static func generate(seed_value: int) -> Dictionary:
 	for e in keep:
 		roads.append({"a": nodes[e[0]].id, "angle": e[1], "length": STUB_LENGTH})
 
-	var houses := 2 * nodes.size() + 2
+	var houses := 3 * nodes.size() + 2
 	return {"name": "Random %d" % seed_value, "nodes": nodes, "roads": roads, "houses": [], "scatter_houses": houses}
 
 

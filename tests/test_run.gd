@@ -156,7 +156,7 @@ func test_truck_blocks_the_lane_while_unloading() -> void:
 	_run_until(w, func(): return w.delivery_count == 1, 60.0)
 	var truck = w.all_cars()[0]
 	var behind = w.new_car([truck.lane])
-	behind.s = truck.s - 6.0
+	behind.s = truck.s - 9.0
 	truck.lane.insert_car(behind)
 	behind.route = [truck.lane]
 	_run(w, 0.4)
@@ -584,26 +584,24 @@ func test_supply_caps_how_many_cards_can_drop() -> void:
 	a.is_true(spawned > 0)
 
 
-func test_build_card_pauses_until_placed() -> void:
+func test_house_card_builds_a_house_by_itself() -> void:
 	var r = _run_object()
 	r.pickups.append({"card": "new_house", "pos": Vector2(0, 0), "age": 0.0, "ttl": 99.0})
+	var before: int = r.world.houses.size()
+	a.is_true(r.collect_near(Vector2(0, 0)))
+	a.eq(r.state, Run.State.PLAYING, "no placing step, nothing to get stuck on")
+	a.eq(r.world.houses.size(), before + 1)
+	a.eq(r.world.stats.houses_built, 1)
+
+
+func test_target_card_pauses_until_placed() -> void:
+	var r = _run_object()
+	r.pickups.append({"card": "stop_sign", "pos": Vector2(0, 0), "age": 0.0, "ttl": 99.0})
 	a.is_true(r.collect_near(Vector2(0, 0)))
 	a.eq(r.state, Run.State.PLACING)
 	var t0: float = r.world.time
 	r.advance(1.0)
 	a.eq(r.world.time, t0, "paused while placing")
-	a.is_true(not r.place_at(Vector2(900, 900)), "bad spot keeps you placing")
-	a.eq(r.state, Run.State.PLACING)
-	var placed := false
-	for road in r.world.roads:
-		for k in [1.0, -1.0]:
-			var side: Vector2 = Vector2(-road.dir.y, road.dir.x) * k * r.world.tuning.house_offset()
-			for t in [0.3, 0.5, 0.7]:
-				if not placed:
-					placed = r.place_at(road.p_a.lerp(road.p_b, t) + side)
-	a.is_true(placed)
-	a.eq(r.state, Run.State.PLAYING)
-	a.eq(r.world.stats.houses_built, 1)
 
 
 func test_run_ends_when_the_game_is_lost() -> void:
@@ -644,18 +642,35 @@ func test_automation_wears_out_after_enough_cars() -> void:
 	a.is_true(w.can_apply("roundabout", 0), "can be upgraded again")
 
 
-func test_ambulances_have_a_short_fuse_and_priority() -> void:
-	var w = _world({"red_light_limit": 1000.0, "urgent_limit": 2.0}, CROSS)
+func test_ambulances_have_a_total_deadline() -> void:
+	var w = _world({"red_light_limit": 1000.0}, CROSS)
 	w._spawn_ambulance()
 	a.is_true(w.pending_count() == 1)
 	var car = w._requests.values().filter(func(q): return not q.is_empty())[0][0]
-	a.is_true(car.urgent)
+	a.is_true(car.urgent and car.deadline > 0.0 and car.deadline == car.deadline_max)
 	car.place = car.Place.LANE
 	car.lane.insert_car(car)
-	car.wait_time = 2.5
 	var lives: int = w.lives
+	car.wait_time = 50.0
 	w._check_explosions()
-	a.eq(w.lives, lives - 1, "ambulance gave up waiting")
+	a.eq(w.lives, lives, "waiting alone does not kill an ambulance")
+	car.deadline = 0.0
+	w._check_explosions()
+	a.eq(w.lives, lives - 1, "ambulance ran out of time")
+	a.is_true(car.done)
+
+
+func test_late_ambulance_is_lost() -> void:
+	var w = _world({"red_light_limit": 1000.0}, CROSS)
+	w._spawn_ambulance()
+	var car = w._ambulances[0]
+	car.deadline = 0.05
+	var lives: int = w.lives
+	w.tick(0.1)
+	w.tick(0.1)
+	a.eq(w.lives, lives - 1)
+	a.eq(w.pending_count(), 0)
+	a.eq(w.car_count(), 0)
 
 
 func test_ambulances_arrive_over_time() -> void:

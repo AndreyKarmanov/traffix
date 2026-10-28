@@ -5,18 +5,18 @@ const Geometry = preload("res://render/geometry.gd")
 const Geo = preload("res://sim/geo.gd")
 const TrafficLight = preload("res://sim/traffic_light.gd")
 
-const SHEET_SRC := preload("res://assets/Tilemap/tilemap.png")
-const TILE_STRIDE := 17 # 16px tile + 1px gap
-const SIDE_ROWS := [280, 348, 416] # green, gray, orange car sprites
 const EXPLOSION_TIME := 0.5
 const MARGIN := 9.0
 const HOUSE_SCALE := 1.3
 
-const GRASS := Color("86b86e")
-const ASPHALT := Color("2c2f36")
-const EDGE := Color(1, 1, 1, 0.35)
-const CENTER_LINE := Color("f2c744")
-const WALLS := Color("c2d3b0")
+const INK := Color("2b2f38") # outline for everything the player acts on
+const GRASS := Color("e6eddc")
+const ASPHALT := Color("fbfbf8")
+const EDGE := Color("cfd3cf")
+const ROAD_SHADOW := Color(0.2, 0.25, 0.2, 0.12)
+const CAR_COLORS := [Color("f0525f"), Color("ffae1a"), Color("22b8a8"), Color("3d7bf0"), Color("9a5cf0"), Color("ff7a45"), Color("45c45a")]
+const CENTER_LINE := Color("d3d6d0")
+const WALLS := Color("d9e2cd")
 const ROOFS := [Color("d9694f"), Color("4f8fd0"), Color("9a78d0"), Color("e0a23a"), Color("4fae8a")]
 const POPUP_TIME := 0.9
 
@@ -25,10 +25,8 @@ var world:
 		world = value
 		_compute_bounds()
 
-var _sprites: Dictionary = {}
 var _effects: Array = [] # {pos, age}
 var _popups: Array = [] # {pos, text, col, age}
-var _sheet: Texture2D
 var _font: Font
 var view_rect := Rect2(0, 0, 0, 0): # screen area the map must fit in; empty = whole viewport
 	set(value):
@@ -47,52 +45,6 @@ var _offset := Vector2.ZERO
 func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_font = ThemeDB.fallback_font
-	_sheet = _bridge_tile_gaps(SHEET_SRC)
-
-
-## Large sprites span several tiles; fill the 1px gaps between tiles so they draw seamlessly.
-func _bridge_tile_gaps(tex: Texture2D) -> Texture2D:
-	var img := tex.get_image()
-	if img.is_compressed():
-		img.decompress()
-	var src := img.duplicate()
-	for y in img.get_height():
-		for x in img.get_width():
-			var gx := x % TILE_STRIDE == TILE_STRIDE - 1
-			var gy := y % TILE_STRIDE == TILE_STRIDE - 1
-			if not (gx or gy):
-				continue
-			var a := Vector2i(x - 1, y) if gx else Vector2i(x, y - 1)
-			var b := Vector2i(x + 1, y) if gx else Vector2i(x, y + 1)
-			if a.x < 0 or a.y < 0 or b.x >= img.get_width() or b.y >= img.get_height():
-				continue
-			if src.get_pixelv(a).a > 0.5 and src.get_pixelv(b).a > 0.5:
-				img.set_pixelv(Vector2i(x, y), src.get_pixelv(a))
-	return ImageTexture.create_from_image(img)
-
-
-func _atlas(r: Rect2) -> AtlasTexture:
-	var t := AtlasTexture.new()
-	t.atlas = _sheet
-	t.region = r
-	return t
-
-
-## variant: 0..2 colour. kind: "side0" (faces left), "side1" (right), "back", "front".
-func _car_texture(variant: int, kind: String) -> AtlasTexture:
-	var key := "%d_%s" % [variant, kind]
-	if not _sprites.has(key):
-		var y: int = SIDE_ROWS[variant]
-		match kind:
-			"side0":
-				_sprites[key] = _atlas(Rect2(534, y, 37, 24))
-			"side1":
-				_sprites[key] = _atlas(Rect2(583, y, 37, 24))
-			"back":
-				_sprites[key] = _atlas(Rect2(532, y + 28, 22, 29))
-			_:
-				_sprites[key] = _atlas(Rect2(566, y + 28, 22, 29))
-	return _sprites[key]
 
 
 func _compute_bounds() -> void:
@@ -175,15 +127,17 @@ func _process(delta: float) -> void:
 			"exited", "arrived":
 				_popups.append({"pos": e.at, "text": "+1", "col": Color("ffffff"), "age": 0.0})
 			"delivered":
-				_popups.append({"pos": Geometry.house_center(world.houses[e.house_id], world.tuning), "text": "+3", "col": Color("7fdcff"), "age": 0.0})
+				_popups.append({"pos": Geometry.house_center(world.houses[e.house_id], world.tuning), "text": "+3", "col": Color("5cc8ff"), "age": 0.0})
 			"cleared":
-				_popups.append({"pos": e.at, "text": "CLEAR!", "col": Color("8cff9a"), "age": 0.0})
+				_popups.append({"pos": e.at, "text": "CLEAR!", "col": Color("6dea7e"), "age": 0.0})
 			"crash", "roadworks":
 				_popups.append({"pos": e.at, "text": "TAP!", "col": Color("ffb040"), "age": 0.0})
 			"road_built":
 				_compute_bounds()
 			"ambulance":
 				_popups.append({"pos": Vector2(_bounds.get_center()), "text": "AMBULANCE!", "col": Color("ff5a5a"), "age": 0.0})
+			"close_call":
+				_popups.append({"pos": e.at, "text": "CLOSE CALL!", "col": Color("ffd21e"), "age": 0.0})
 			"worn_out":
 				_popups.append({"pos": e.at, "text": "WORN OUT", "col": Color("ffb040"), "age": 0.0})
 			"ambulance_saved":
@@ -233,6 +187,10 @@ func _draw_roads() -> void:
 	var box: float = world.tuning.box_size
 	var half := box / 2.0
 	for r in world.roads:
+		draw_line(r.p_a + Vector2(0.0, 0.45), r.p_b + Vector2(0.0, 0.45), ROAD_SHADOW, box + 0.4)
+	for n in world.intersections:
+		draw_circle(n.pos + Vector2(0.0, 0.45), half * 1.2 + 0.2, ROAD_SHADOW)
+	for r in world.roads:
 		draw_line(r.p_a, r.p_b, ASPHALT, box)
 	for n in world.intersections:
 		draw_circle(n.pos, half * 1.2, ASPHALT)
@@ -248,8 +206,9 @@ func _draw_roads() -> void:
 		var to: Vector2 = r.p_b - d * half if r.b != null else r.p_b
 		var dist := 0.0
 		var total := from.distance_to(to)
+		var center_col := Color("7fd08f") if r.lane_ab.speed_mult > 1.0 else CENTER_LINE
 		while dist < total:
-			draw_line(from + d * dist, from + d * minf(dist + 1.4, total), CENTER_LINE, 0.45)
+			draw_line(from + d * dist, from + d * minf(dist + 1.4, total), center_col, 0.45)
 			dist += 2.8
 		if r.b == null: # the edge of the map
 			var side := Geo.right_of(d) * half
@@ -268,7 +227,7 @@ func _draw_house_at(c: Vector2, t: Vector2, roof: Color, alpha: float) -> void:
 	var frame := Transform2D(t * HOUSE_SCALE, Geo.right_of(t) * HOUSE_SCALE, c)
 	var base := Transform2D(Vector2(_ppu, 0), Vector2(0, _ppu), _offset)
 	draw_set_transform_matrix(base * frame)
-	roof = roof.lerp(GRASS, 0.45)
+	roof = roof.lerp(GRASS, 0.55)
 	roof.a = alpha
 	draw_rect(Rect2(-0.8, -3.2, 1.6, 1.4), Color(0.8, 0.78, 0.7, alpha))
 	draw_rect(Rect2(-2.2, -2.2, 4.4, 4.4), Color(WALLS.r, WALLS.g, WALLS.b, alpha))
@@ -279,45 +238,63 @@ func _draw_house_at(c: Vector2, t: Vector2, roof: Color, alpha: float) -> void:
 
 func _draw_car(car) -> void:
 	var pose := Geometry.car_pose(car, world.tuning)
-	var heading: Vector2 = pose.heading
-	var len: float = car.length * 1.25
-	var variant: int = car.id % SIDE_ROWS.size()
+	var len: float = car.length * 1.6
 	var sz: Vector2
-	var horiz := absf(heading.x) >= absf(heading.y)
 	if car.urgent:
-		sz = _draw_ambulance(car, pose, len * 1.15)
+		sz = _draw_ambulance(car, pose, len * 1.1)
 	elif car.delivery:
 		sz = _draw_truck(car, pose, len)
 	else:
-		var tex: AtlasTexture
-		if horiz:
-			tex = _car_texture(variant, "side1" if heading.x > 0.0 else "side0")
-			sz = Vector2(len, len * 24.0 / 37.0)
-		else:
-			tex = _car_texture(variant, "front" if heading.y > 0.0 else "back")
-			sz = Vector2(len * 22.0 / 29.0, len)
-		var tint := Color.WHITE
-		if car.crashed:
-			tint = Color(0.35, 0.35, 0.35)
-		elif car.wait_time > 0.6:
-			tint = Color.WHITE.lerp(Color(1.0, 0.25, 0.2), clampf(car.wait_time / world.tuning.red_light_limit, 0.0, 1.0))
-		draw_texture_rect(tex, Rect2(pose.pos - sz / 2.0, sz), false, tint)
+		sz = _draw_body(car, pose, len)
 	if car.crashed:
 		_draw_crash(car, pose.pos)
 		return
-	if car.wait_time > 0.6:
-		var k: float = clampf(car.wait_time / (world.tuning.urgent_limit if car.urgent else world.tuning.red_light_limit), 0.0, 1.0)
-		var col := Color.YELLOW.lerp(Color.RED, k)
-		var c: Vector2 = pose.pos + Vector2(0, -sz.y / 2.0 - 1.3)
-		draw_circle(c, 1.1, Color(0, 0, 0, 0.75))
-		draw_arc(c, 0.75, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.05), 20, col, 0.45)
-	if car.delivery and car.dest_house != null:
-		var hc: Vector2 = Geometry.house_center(car.dest_house, world.tuning)
-		var pulse := 0.5 + 0.5 * sin(_clock * 5.0)
-		draw_arc(hc, 3.4 + 0.3 * pulse, 0.0, TAU, 28, Color(0.3, 0.8, 1.0, 0.9), 0.4)
-	if car.dwell > 0.0:
-		var frac: float = car.dwell / world.tuning.dwell_time
-		draw_arc(pose.pos + Vector2(0, -2.2), 0.9, -PI / 2.0, -PI / 2.0 + TAU * frac, 16, Color(0.3, 0.8, 1.0), 0.4)
+	if car.urgent:
+		var k: float = 1.0 - clampf(car.deadline / car.deadline_max, 0.0, 1.0)
+		_timer_ring(pose.pos + Vector2(0, -sz.y / 2.0 - 2.2), 1.7, k, Color("3d8bff").lerp(Color("ff3030"), k))
+
+
+func _is_front(car) -> bool:
+	return car.place == 0 and car.lane != null and not car.lane.cars.is_empty() and car.lane.cars[0] == car
+
+
+## A countdown ring: fills up as `k` goes 0 to 1, pulsing once it is nearly full.
+func _timer_ring(c: Vector2, r: float, k: float, col: Color) -> void:
+	var pulse := 1.0 + (0.12 * sin(_clock * 14.0) if k > 0.7 else 0.0)
+	draw_circle(c, r * pulse + 0.3, INK)
+	draw_circle(c, r * pulse, Color.WHITE)
+	draw_arc(c, r * 0.6 * pulse, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.06), 24, col, r * 0.55)
+
+
+## A little top-down car: shadow, coloured body, windscreens, lights.
+func _draw_body(car, pose: Dictionary, len: float) -> Vector2:
+	var h: Vector2 = pose.heading
+	var frame := Transform2D(h, Geo.right_of(h), pose.pos)
+	var w := len * 0.58
+	var col: Color = CAR_COLORS[car.id % CAR_COLORS.size()]
+	var braking: bool = car.stopped or car.speed < 0.5
+	var hl := len / 2.0
+	var hw := w / 2.0
+	var cut := 0.45
+	draw_set_transform_matrix(Transform2D(Vector2(_ppu, 0), Vector2(0, _ppu), _offset + Vector2(0.0, 0.3 * _ppu)) * frame)
+	draw_colored_polygon(_bevel(hl, hw, cut), Color(0, 0, 0, 0.18))
+	draw_set_transform_matrix(Transform2D(Vector2(_ppu, 0), Vector2(0, _ppu), _offset) * frame)
+	draw_colored_polygon(_bevel(hl, hw, cut), col.darkened(0.25))
+	draw_colored_polygon(_bevel(hl - 0.15, hw - 0.15, cut), col)
+	draw_rect(Rect2(hl * 0.05, -hw + 0.4, hl * 0.42, w - 0.8), Color(0.16, 0.2, 0.28))
+	draw_rect(Rect2(-hl * 0.55, -hw + 0.45, hl * 0.28, w - 0.9), Color(0.16, 0.2, 0.28))
+	draw_rect(Rect2(-hl * 0.25, -hw + 0.3, hl * 0.3, w - 0.6), col.lightened(0.18))
+	for sd in [-1.0, 1.0]:
+		draw_rect(Rect2(hl - 0.3, sd * (hw - 0.5) - 0.2, 0.3, 0.4), Color("fff3b0"))
+		draw_rect(Rect2(-hl, sd * (hw - 0.5) - 0.25, 0.35, 0.5), Color("ff2020") if braking else Color("7a1010"))
+		if braking:
+			draw_circle(Vector2(-hl - 0.2, sd * (hw - 0.5)), 0.55, Color(1, 0.1, 0.1, 0.35))
+	draw_set_transform(_offset, 0.0, Vector2(_ppu, _ppu))
+	return Vector2(len, len) * 0.7
+
+
+func _bevel(hl: float, hw: float, c: float) -> PackedVector2Array:
+	return PackedVector2Array([Vector2(-hl + c, -hw), Vector2(hl - c, -hw), Vector2(hl, -hw + c), Vector2(hl, hw - c), Vector2(hl - c, hw), Vector2(-hl + c, hw), Vector2(-hl, hw - c), Vector2(-hl, -hw + c)])
 
 
 ## An ambulance: white van with a red cross and flashing lights.
@@ -327,11 +304,12 @@ func _draw_ambulance(car, pose: Dictionary, len: float) -> Vector2:
 	var base := Transform2D(Vector2(_ppu, 0), Vector2(0, _ppu), _offset)
 	var w := len * 0.5
 	var flash: bool = fmod(_clock, 0.4) < 0.2
+	draw_circle(pose.pos, 3.6, Color(1.0, 0.25, 0.25, 0.28) if flash else Color(0.25, 0.5, 1.0, 0.28))
 	draw_set_transform_matrix(base * frame)
 	draw_rect(Rect2(-len / 2.0 - 0.3, -w / 2.0 - 0.3, len + 0.6, w + 0.6), Color("ff4a4a") if flash else Color("4a8aff"))
-	draw_rect(Rect2(-len / 2.0, -w / 2.0, len, w), Color.WHITE)
-	draw_rect(Rect2(-0.1, -w * 0.32, 0.2, w * 0.64), Color("e02020"))
-	draw_rect(Rect2(-w * 0.32 - 0.1, -0.1, w * 0.64, 0.2), Color("e02020"))
+	draw_rect(Rect2(-len / 2.0, -w / 2.0, len, w), Color("e53935"))
+	draw_rect(Rect2(-0.2, -w * 0.34, 0.4, w * 0.68), Color.WHITE)
+	draw_rect(Rect2(-w * 0.34 - 0.2, -0.2, w * 0.68 , 0.4), Color.WHITE)
 	draw_rect(Rect2(len * 0.3, -w / 2.0 + 0.1, len * 0.15, w - 0.2), Color("9fd3ee"))
 	draw_set_transform(_offset, 0.0, Vector2(_ppu, _ppu))
 	return Vector2(len, len) * 0.7
@@ -363,13 +341,38 @@ func _draw_controls(n) -> void:
 			var pts := PackedVector2Array()
 			for i in 8:
 				pts.append(n.pos + Vector2.from_angle(PI / 8.0 + TAU * i / 8.0) * r)
-			draw_colored_polygon(pts, Color("d03030"))
+			var outer := PackedVector2Array()
+			for i in 8:
+				outer.append(n.pos + Vector2.from_angle(PI / 8.0 + TAU * i / 8.0) * (r + 0.35))
+			draw_colored_polygon(outer, INK)
+			draw_colored_polygon(pts, Color("e23d3d"))
 			pts.append(pts[0])
-			draw_polyline(pts, Color.WHITE, 0.3)
+			draw_polyline(pts, Color.WHITE, 0.25)
+			_draw_node_wait(n)
 		2: # roundabout
-			draw_arc(n.pos, n.ring_radius(), 0.0, TAU, 36, Color(1, 1, 1, 0.35), 0.35)
-			draw_circle(n.pos, n.ring_radius() * 0.55, Color("5f9e4f"))
-			draw_arc(n.pos, n.ring_radius() * 0.55, 0.0, TAU, 24, Color("e8e8e8"), 0.3)
+			draw_arc(n.pos, n.ring_radius(), 0.0, TAU, 36, CENTER_LINE, 0.35)
+			draw_circle(n.pos, n.ring_radius() * 0.55 + 0.3, INK)
+			draw_circle(n.pos, n.ring_radius() * 0.55, Color("8cc77a"))
+			_draw_node_wait(n)
+
+
+## A ring on a stop sign or roundabout once the longest-waiting car there has waited a while.
+func _draw_node_wait(n) -> void:
+	var worst := 0.0
+	for arm in n.arms:
+		var lane = arm.in_lane
+		if lane != null and not lane.cars.is_empty():
+			worst = maxf(worst, lane.cars[0].wait_time)
+	if worst > 0.6:
+		_wait_ring(n.pos, n.half * 0.55 + 1.0 if n.control == 1 else n.ring_radius() * 0.55 + 1.0, worst)
+
+
+## An ink-backed ring that fills yellow to red as `wait` nears the explode limit.
+func _wait_ring(c: Vector2, r: float, wait: float) -> void:
+	var k: float = clampf(wait / world.wait_limit(), 0.0, 1.0)
+	var pulse := 1.0 + (0.1 * sin(_clock * 14.0) if k > 0.7 else 0.0)
+	draw_arc(c, r * pulse, 0.0, TAU, 28, INK, 1.2)
+	draw_arc(c, r * pulse, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.05), 28, Color("ffc21a").lerp(Color("ff2a2a"), k), 0.7)
 
 
 func _draw_wear(n) -> void:
@@ -388,59 +391,6 @@ func _draw_wear(n) -> void:
 func _draw_upgrades() -> void:
 	for n in world.intersections:
 		_draw_wear(n)
-		if n.auto_interval > 0.0 and n.control == 0:
-			_draw_timer_symbol(n)
-		var badges: Array = []
-		if n.right_on_red:
-			badges.append(["turn", Color("3aa86b")])
-		if n.box_speed_mult > 1.0:
-			badges.append(["bolt", Color("d98b2a")])
-		if n.patience > 0.0:
-			badges.append(["glass", Color("2aa5b5")])
-		for i in badges.size():
-			var pos: Vector2 = n.pos + Vector2.from_angle(PI / 4.0 + i * PI / 2.0) * n.half * 2.6
-			draw_circle(pos, 1.9, Color(0, 0, 0, 0.55))
-			draw_circle(pos, 1.6, badges[i][1])
-			_symbol(badges[i][0], pos, 0.95, Color.WHITE)
-	for r in world.roads:
-		for lane in [r.lane_ab, r.lane_ba]:
-			if lane.speed_mult > 1.0:
-				_draw_fast_lane(lane)
-
-
-## Chevrons painted along a fast lane, pointing the way cars drive.
-func _draw_fast_lane(lane) -> void:
-	var h: Vector2 = lane.heading
-	var side := Geo.right_of(h)
-	var s := 6.0
-	while s < lane.length - 4.0:
-		var c: Vector2 = lane.point_at(s)
-		for k in 2:
-			var tip: Vector2 = c + h * (0.9 + k * 1.1)
-			draw_polyline(PackedVector2Array([tip - h * 0.9 + side * 0.9, tip, tip - h * 0.9 - side * 0.9]), Color(1.0, 0.85, 0.2, 0.9), 0.35)
-		s += 7.0
-
-
-## A clock in the middle of the junction whose hand sweeps toward the next flip.
-func _draw_timer_symbol(n) -> void:
-	var k: float = clampf(n.auto_timer / n.auto_interval, 0.0, 1.0)
-	var r: float = n.half * 0.5
-	draw_circle(n.pos, r + 0.25, Color(0, 0, 0, 0.6))
-	draw_circle(n.pos, r, Color("8a5bc9"))
-	draw_arc(n.pos, r * 0.72, -PI / 2.0, -PI / 2.0 + TAU * k, 20, Color.WHITE, 0.3)
-	draw_line(n.pos, n.pos + Vector2.from_angle(-PI / 2.0 + TAU * k) * r * 0.7, Color.WHITE, 0.3)
-
-
-func _symbol(kind: String, c: Vector2, r: float, col: Color) -> void:
-	match kind:
-		"bolt":
-			draw_colored_polygon(PackedVector2Array([c + Vector2(0.2, -r), c + Vector2(-0.6 * r, 0.15 * r), c + Vector2(0, 0.15 * r), c + Vector2(-0.2, r), c + Vector2(0.6 * r, -0.2 * r), c + Vector2(0, -0.2 * r)]), col)
-		"glass":
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-0.7 * r, -r), c + Vector2(0.7 * r, -r), c]), col)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-0.7 * r, r), c + Vector2(0.7 * r, r), c]), col)
-		"turn":
-			draw_polyline(PackedVector2Array([c + Vector2(-0.5 * r, r), c + Vector2(-0.5 * r, -0.2 * r), c + Vector2(0.3 * r, -0.2 * r)]), col, 0.35)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(0.2 * r, -0.8 * r), c + Vector2(r, -0.2 * r), c + Vector2(0.2 * r, 0.4 * r)]), col)
 
 
 func _draw_highlights() -> void:
@@ -462,18 +412,21 @@ func _draw_highlights() -> void:
 				draw_line(r.p_a, r.p_b, Color(col.r, col.g, col.b, 0.35 if not hot else 0.6), world.tuning.box_size + 1.2)
 
 
-func _warning(c: Vector2, r: float) -> void:
+func _warning(c: Vector2, r: float, fill: Color) -> void:
 	var pulse := 0.5 + 0.5 * sin(_clock * 8.0)
-	draw_circle(c, r * (1.15 + 0.12 * pulse), Color(0, 0, 0, 0.55))
-	draw_colored_polygon(PackedVector2Array([c + Vector2(0, -r), c + Vector2(r * 1.05, r * 0.8), c + Vector2(-r * 1.05, r * 0.8)]), Color("ffb020") if pulse > 0.5 else Color("ff7a20"))
-	draw_line(c + Vector2(0, -r * 0.35), c + Vector2(0, r * 0.2), Color(0.1, 0.1, 0.1), r * 0.22)
-	draw_circle(c + Vector2(0, r * 0.52), r * 0.12, Color(0.1, 0.1, 0.1))
+	var rr := r * (1.0 + 0.08 * pulse)
+	var tri := func(k: float) -> PackedVector2Array:
+		return PackedVector2Array([c + Vector2(0, -rr * k), c + Vector2(rr * 1.05 * k, rr * 0.8 * k), c + Vector2(-rr * 1.05 * k, rr * 0.8 * k)])
+	draw_colored_polygon(tri.call(1.25), INK)
+	draw_colored_polygon(tri.call(1.0), fill)
+	draw_line(c + Vector2(0, -rr * 0.3), c + Vector2(0, rr * 0.2), INK, rr * 0.22)
+	draw_circle(c + Vector2(0, rr * 0.5), rr * 0.12, INK)
 
 
 func _pips(c: Vector2, n: int) -> void:
 	for i in n:
-		draw_circle(c + Vector2((i - (n - 1) / 2.0) * 1.1, 0), 0.4, Color.WHITE)
-		draw_arc(c + Vector2((i - (n - 1) / 2.0) * 1.1, 0), 0.45, 0.0, TAU, 8, Color(0, 0, 0, 0.7), 0.15)
+		draw_circle(c + Vector2((i - (n - 1) / 2.0) * 1.2, 0), 0.65, INK)
+		draw_circle(c + Vector2((i - (n - 1) / 2.0) * 1.2, 0), 0.4, Color.WHITE)
 
 
 func _draw_crash(car, pos: Vector2) -> void:
@@ -482,22 +435,18 @@ func _draw_crash(car, pos: Vector2) -> void:
 		draw_circle(pos + Vector2(0.3 * k - 0.3, -1.0 - 3.0 * drift), 0.8 + drift, Color(0.2, 0.2, 0.2, 0.5 * (1.0 - drift)))
 	var c := pos + Vector2(0, -3.6)
 	var pulse := 0.5 + 0.5 * sin(_clock * 8.0)
-	draw_arc(pos, 3.2 + pulse, 0.0, TAU, 28, Color(1, 0.3, 0.2, 0.9), 0.6)
-	_warning(c + Vector2(0, -0.8), 2.4)
+	_warning(c + Vector2(0, -0.8), 2.4, Color("ef3b3b"))
 	_pips(c + Vector2(0, 3.2), car.crash_hp)
 
 
 func _draw_roadworks(n) -> void:
-	var r: float = n.half * 1.6
-	var pulse := 0.5 + 0.5 * sin(_clock * 8.0)
-	draw_arc(n.pos, r + 0.8 + pulse, 0.0, TAU, 32, Color(1, 0.3, 0.2, 0.9), 0.6)
-	draw_circle(n.pos, r, Color("ff9a1e"))
-	for k in range(-3, 4):
-		var o: float = k * r * 0.5
-		draw_line(n.pos + Vector2(o - r * 0.5, r), n.pos + Vector2(o + r * 0.5, -r), Color(1, 1, 1, 0.9), 0.55)
-	draw_arc(n.pos, r, 0.0, TAU, 28, Color(0.1, 0.1, 0.1), 0.4)
-	draw_circle(n.pos, r * 0.62, Color(0.1, 0.1, 0.1, 0.8))
-	_warning(n.pos + Vector2(0, -0.2), r * 0.5)
+	var r: float = n.half * 1.4
+	draw_circle(n.pos, r + 0.35, INK)
+	draw_circle(n.pos, r, Color("ffa51e"))
+	for k in 8:
+		draw_arc(n.pos, r * 0.85, k * TAU / 8.0, k * TAU / 8.0 + TAU / 16.0, 8, Color.WHITE, r * 0.3)
+	draw_arc(n.pos, r, 0.0, TAU, 28, INK, 0.35)
+	_warning(n.pos + Vector2(0, -0.2), r * 0.62, Color("ffd21e"))
 	_pips(n.pos + Vector2(0, r + 2.0), n.construction)
 
 
@@ -509,7 +458,7 @@ func _popup(pop: Dictionary) -> void:
 	var size := int(2.6 * _ppu)
 	var p: Vector2 = _offset + pos * _ppu
 	draw_set_transform(p, 0.0, Vector2.ONE)
-	draw_string(_font, Vector2(-100, 0) + Vector2(1.5, 1.5), pop.text, HORIZONTAL_ALIGNMENT_CENTER, 200, size, Color(0, 0, 0, col.a * 0.6))
+	draw_string_outline(_font, Vector2(-100, 0), pop.text, HORIZONTAL_ALIGNMENT_CENTER, 200, size, int(size * 0.22), Color(INK, col.a))
 	draw_string(_font, Vector2(-100, 0), pop.text, HORIZONTAL_ALIGNMENT_CENTER, 200, size, col)
 	draw_set_transform(_offset, 0.0, Vector2(_ppu, _ppu))
 
@@ -558,11 +507,28 @@ func _draw_signals(n) -> void:
 		# a thick coloured bar across the lane at the stop line
 		var a: Vector2 = arm.in_point + side * n.lane_width / 2.0
 		var b: Vector2 = arm.in_point - side * n.lane_width / 2.0
-		draw_line(a, b, Color(0, 0, 0, 0.55), 1.3)
-		draw_line(a, b, col, 0.9)
+		draw_line(a, b, INK, 1.3)
+		draw_line(a, b, col, 0.8)
 		# a big lamp beside the road
 		var p: Vector2 = arm.in_point + side * (n.lane_width / 2.0 + 1.5) + along * 0.5
-		draw_circle(p, 1.25, Color(0.08, 0.08, 0.08))
+		draw_circle(p, 1.3, INK)
 		draw_circle(p, 0.95, col)
-		if col == Color("3fd34f"):
-			draw_arc(p, 1.25, 0.0, TAU, 20, Color(0.7, 1, 0.7, 0.7), 0.2)
+		_draw_queue(arm, p, col)
+
+
+## Around a red lamp: how long its front car has waited, and how many cars are queued.
+func _draw_queue(arm, lamp: Vector2, col: Color) -> void:
+	var lane = arm.in_lane
+	if lane == null or lane.cars.is_empty() or lane.cars[0].wait_time <= 0.6:
+		return
+	_wait_ring(lamp, 2.1, lane.cars[0].wait_time)
+	var queued := 0
+	for c in lane.cars:
+		if c.wait_time > 0.6:
+			queued += 1
+	if queued > 1:
+		var size := int(1.7 * _ppu)
+		draw_set_transform(_offset + lamp * _ppu, 0.0, Vector2.ONE)
+		draw_string_outline(_font, Vector2(-50, size * 0.36), str(queued), HORIZONTAL_ALIGNMENT_CENTER, 100, size, int(size * 0.25), INK)
+		draw_string(_font, Vector2(-50, size * 0.36), str(queued), HORIZONTAL_ALIGNMENT_CENTER, 100, size, Color.WHITE)
+		draw_set_transform(_offset, 0.0, Vector2(_ppu, _ppu))

@@ -42,7 +42,7 @@ var exited_count := 0 # cars that reached the outside
 var delivery_count := 0 # truck stops made at houses
 
 var flow := false # continuous traffic whose pace ramps up with time
-var stats := {"light_changes": 0, "completed": 0, "total_wait": 0.0, "crashes": 0, "roadworks": 0, "cleared": 0, "cards_played": 0, "houses_built": 0, "pickups": 0, "peak_cars": 0, "roads_built": 0, "ambulances": 0, "worn_out": 0}
+var stats := {"light_changes": 0, "completed": 0, "total_wait": 0.0, "crashes": 0, "roadworks": 0, "cleared": 0, "cards_played": 0, "houses_built": 0, "pickups": 0, "peak_cars": 0, "roads_built": 0, "ambulances": 0, "worn_out": 0, "close_calls": 0}
 var history: Array = [] # [time, cars on map, completed] sampled every HISTORY_STEP
 var events: Array = [] # {type, ...}; cleared by drain_events()
 
@@ -53,6 +53,7 @@ var _spawn_timer := 0.0
 var _hazard_timer := 0.0
 var _emergency_timer := 0.0
 var _history_timer := 0.0
+var _ambulances: Array = [] # ambulances still on their way
 var _requests: Dictionary = {} # spawn point key -> Array of pending Cars
 var _accumulator := 0.0
 var _route_cache: Dictionary = {} # lane id -> {dist, prev}
@@ -133,6 +134,7 @@ func tick(dt: float) -> void:
 	_check_explosions()
 	_update_hazards(dt)
 	_update_emergencies(dt)
+	_update_ambulances(dt)
 	_sample(dt)
 
 
@@ -168,6 +170,7 @@ func new_car(route: Array, origin_house = null, dest_house = null):
 	car.origin_house = origin_house
 	car.dest_house = dest_house
 	car.speed = tuning.car_speed
+	car.pace = car.speed
 	car.length = tuning.car_length
 	car.gap_behind = tuning.car_spacing
 	return car
@@ -191,6 +194,7 @@ func _pick_type() -> Dictionary:
 func _apply_type(car, kind: Dictionary) -> void:
 	car.type_id = str(kind.id)
 	car.speed = tuning.car_speed * float(kind.get("speed", 1.0))
+	car.pace = car.speed
 	car.length = tuning.car_length * float(kind.get("length", 1.0))
 	car.gap_behind = tuning.car_spacing + car.length - tuning.car_length
 
@@ -385,7 +389,8 @@ func _update_lane(lane, dt: float) -> void:
 			leader_gap = car.gap_behind
 			continue
 		var limit := INF
-		var target: float = car.s + car.speed * lane.speed_mult * dt
+		car.pace = minf(car.speed, car.pace + tuning.accel * dt)
+		var target: float = car.s + car.pace * lane.speed_mult * dt
 		if not kept.is_empty():
 			limit = leader_s - leader_gap
 		elif not car.is_on_last_lane():
@@ -396,6 +401,8 @@ func _update_lane(lane, dt: float) -> void:
 		if car.delivery and car.dest_house != null and car.is_on_last_lane():
 			limit = minf(limit, car.dest_house.home_s)
 		var new_s := maxf(car.s, minf(target, limit))
+		if new_s < target:
+			car.pace = minf(car.pace, (new_s - car.s) / (dt * lane.speed_mult))
 		_set_stopped(car, new_s - car.s, dt)
 		car.s = new_s
 		if car.is_on_last_lane():
@@ -488,6 +495,9 @@ func _enter_box(car, leftover: float) -> void:
 	car.movement = node.movement(car.from_arm, car.to_arm)
 	car.s = leftover
 	car.stopped = false
+	if not car.urgent and car.wait_time > tuning.close_call_share * wait_limit(node.patience):
+		stats.close_calls += 1
+		events.append({"type": "close_call", "at": node.pos})
 	car.wait_time = 0.0
 	node.box_cars.append(car)
 	if node.wear > 0:
@@ -503,14 +513,18 @@ func _update_box(node, dt: float) -> void:
 	var kept: Array = []
 	for car in node.box_cars:
 		var len: float = car.movement.length
-		var target: float = car.s + car.speed * node.box_speed_mult * dt
+		car.pace = minf(car.speed, car.pace + tuning.accel * dt)
+		var target: float = car.s + car.pace * node.box_speed_mult * dt
 		var lead = null
 		for k in range(kept.size() - 1, -1, -1):
 			if kept[k].from_arm == car.from_arm:
 				lead = kept[k]
 				break
 		if lead != null:
-			target = maxf(car.s, minf(target, lead.s - lead.gap_behind))
+			var capped := maxf(car.s, minf(target, lead.s - lead.gap_behind))
+			if capped < target:
+				car.pace = minf(car.pace, (capped - car.s) / (dt * node.box_speed_mult))
+			target = capped
 		if target >= len:
 			var nxt = car.next_lane()
 			if nxt.tail_room() >= 0.0:
@@ -537,6 +551,7 @@ func _arrive_home(car) -> void:
 
 
 func _completed(car) -> void:
+	car.done = true
 	stats.completed += 1
 	stats.total_wait += car.total_wait
 	if car.urgent:
@@ -560,6 +575,7 @@ func spawn_interval() -> float:
 		return tuning.spawn_interval
 	var k: float = exp(-time / tuning.flow_ramp)
 	var interval: float = tuning.flow_min_interval + (tuning.flow_start_interval - tuning.flow_min_interval) * k
+	interval /= 1.0 + maxf(0.0, time - tuning.late_start) / tuning.late_ramp
 	if time > tuning.lull_period and fmod(time, tuning.lull_period) > tuning.lull_period - tuning.lull_length:
 		interval *= tuning.lull_mult
 	return interval
@@ -607,6 +623,7 @@ func _try_place(car) -> bool:
 		return false
 	car.place = Car.Place.LANE
 	car.s = at_s
+	car.pace = car.speed if car.origin_house == null else 0.0
 	lane.insert_car(car)
 	events.append({"type": "spawned", "car_id": car.id, "lane": lane.id})
 	return true
@@ -817,13 +834,39 @@ func scatter_houses(count: int) -> void:
 	var tries := 0
 	while houses.size() < count and tries < count * 60 and not roads.is_empty():
 		tries += 1
+		_add_random_house()
+
+
+## A new house at a random free spot beside a road. False if the map is full.
+func _add_random_house() -> bool:
+	var r: Dictionary = roads[rng.randi() % roads.size()]
+	var side := 1.0 if rng.randf() < 0.5 else -1.0
+	var p: Vector2 = r.p_a.lerp(r.p_b, rng.randf_range(0.1, 0.9))
+	p += Vector2(-r.dir.y, r.dir.x) * side * tuning.house_offset()
+	var spot := house_spot(p)
+	if spot.is_empty():
+		return false
+	houses.append(House.new(houses.size(), spot.lane, spot.s, tuning.house_residents))
+	return true
+
+
+func can_build_random_house() -> bool:
+	for i in 60:
 		var r: Dictionary = roads[rng.randi() % roads.size()]
-		var side := 1.0 if rng.randf() < 0.5 else -1.0
-		var p: Vector2 = r.p_a.lerp(r.p_b, rng.randf_range(0.1, 0.9))
-		p += Vector2(-r.dir.y, r.dir.x) * side * tuning.house_offset()
-		var spot := house_spot(p)
-		if not spot.is_empty():
-			houses.append(House.new(houses.size(), spot.lane, spot.s, tuning.house_residents))
+		var p: Vector2 = r.p_a.lerp(r.p_b, rng.randf_range(0.1, 0.9)) + Vector2(-r.dir.y, r.dir.x) * tuning.house_offset() * (1.0 if i % 2 == 0 else -1.0)
+		if not house_spot(p).is_empty():
+			return true
+	return false
+
+
+## The "new house" card: a house appears somewhere free.
+func build_random_house() -> bool:
+	for i in 80:
+		if _add_random_house():
+			stats.houses_built += 1
+			events.append({"type": "house_built", "house_id": houses.size() - 1})
+			return true
+	return false
 
 
 func _house_fits(road: Dictionary, lane, s: float) -> bool:
@@ -846,7 +889,7 @@ func house_center(h) -> Vector2:
 
 ## Points for the stats screen and the header: cars completed plus a bonus per delivery.
 func score() -> int:
-	return stats.completed + delivery_count * 3 + stats.ambulances * 5
+	return stats.completed + delivery_count * 3 + stats.ambulances * 5 + (stats.houses_built + stats.roads_built) * 5
 
 
 static func _dist_to_segment(p: Vector2, a: Vector2, b: Vector2) -> float:
@@ -878,6 +921,35 @@ func _update_emergencies(dt: float) -> void:
 	_spawn_ambulance()
 
 
+func _update_ambulances(dt: float) -> void:
+	var live: Array = []
+	for car in _ambulances:
+		if car.done:
+			continue
+		car.deadline -= dt
+		if car.deadline <= 0.0 and _is_queued(car):
+			_drop_queued(car)
+			car.done = true
+			lives -= 1
+			exploded_count += 1
+			events.append({"type": "exploded", "car_id": car.id, "car": car})
+			continue
+		live.append(car)
+	_ambulances = live
+
+
+func _is_queued(car) -> bool:
+	for key in _requests:
+		if _requests[key].has(car):
+			return true
+	return false
+
+
+func _drop_queued(car) -> void:
+	for key in _requests:
+		_requests[key].erase(car)
+
+
 func _spawn_ambulance() -> void:
 	var origins: Array = _entries.filter(func(l): return not _reachable_exits(l).is_empty())
 	if origins.is_empty():
@@ -889,6 +961,9 @@ func _spawn_ambulance() -> void:
 	car.urgent = true
 	car.type_id = "ambulance"
 	car.speed = tuning.car_speed * 1.3
+	car.deadline = info.dist[dest.id] / car.speed * tuning.ambulance_margin + tuning.ambulance_slack
+	car.deadline_max = car.deadline
+	_ambulances.append(car)
 	var key := "e%d" % entry.id
 	if not _requests.has(key):
 		_requests[key] = []
@@ -916,7 +991,8 @@ func road_candidates() -> Array:
 			var end: Vector2 = n.pos + d * tuning.stub_length
 			if area.has_point(end) and _stub_fits(n, d, end):
 				out.append({"kind": "stub", "a": n.id, "angle": angle, "mid": n.pos + d * tuning.stub_length * 0.7})
-	return out
+	var links: Array = out.filter(func(c): return c.kind == "link")
+	return links if not links.is_empty() else out
 
 
 func _road_area() -> Rect2:
@@ -1071,13 +1147,20 @@ func _check_explosions() -> void:
 		n.box_cars = _explode_over_limit(n.box_cars, n.patience)
 
 
+## Seconds a car may wait; shrinks as the run goes on.
+func wait_limit(bonus: float = 0.0) -> float:
+	var k := clampf(time / tuning.patience_ramp, 0.0, 1.0)
+	return tuning.red_light_limit * (1.0 - tuning.patience_decay * k) + bonus
+
+
 func _explode_over_limit(cars: Array, bonus: float) -> Array:
 	var kept: Array = []
 	for car in cars:
-		var limit: float = tuning.urgent_limit if car.urgent else tuning.red_light_limit + bonus
-		if car.wait_time > limit:
+		var limit: float = wait_limit(bonus)
+		if (car.urgent and car.deadline <= 0.0) or (not car.urgent and car.wait_time > limit):
 			lives -= 1
 			exploded_count += 1
+			car.done = true
 			events.append({"type": "exploded", "car_id": car.id, "car": car})
 		else:
 			kept.append(car)

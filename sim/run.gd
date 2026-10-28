@@ -100,7 +100,7 @@ func _pick_card() -> String:
 
 func _usable(def: Dictionary) -> bool:
 	if def.target == "spot":
-		return true
+		return world.can_build_random_house()
 	if def.target == "link":
 		return not world.road_candidates().is_empty()
 	return def.target == "none" or not valid_targets(def.id).is_empty()
@@ -162,7 +162,10 @@ func collect_near(p: Vector2) -> bool:
 	if not _usable(def):
 		given[id] -= 1 # nowhere to use it any more: back into the supply
 		return true
-	if def.target == "none":
+	if def.target == "spot":
+		world.build_random_house()
+		world.stats.cards_played += 1
+	elif def.target == "none":
 		world.apply_card(id, 0)
 		world.stats.cards_played += 1
 	else:

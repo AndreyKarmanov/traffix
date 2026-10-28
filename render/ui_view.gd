@@ -229,7 +229,8 @@ func _draw_pickups() -> void:
 		draw_circle(c, 28, col)
 		draw_arc(c, 36, -PI / 2.0, -PI / 2.0 + TAU * clampf(left / p.ttl, 0.0, 1.0), 32, Color(1, 1, 1, 0.9), 4.0)
 		_card_icon(def, c, 12.0)
-		_text(def.name, c + Vector2(-60, 60), 120, 17, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+		draw_string_outline(_font, c + Vector2(-60, 60), def.name, HORIZONTAL_ALIGNMENT_CENTER, 120, 17, 6, Color("2b2f38"))
+		draw_string(_font, c + Vector2(-60, 60), def.name, HORIZONTAL_ALIGNMENT_CENTER, 120, 17, Color.WHITE)
 
 
 func _draw_header(s: Vector2) -> void:
@@ -244,13 +245,27 @@ func _draw_header(s: Vector2) -> void:
 	for i in maxl:
 		var c := Vector2(s.x - 24.0 - i * 30.0, 32.0)
 		_heart(c, 11.0, Color("e0457b") if i < lives else Color(1, 1, 1, 0.18))
-	var urgent := false
-	for car in run.world.all_cars():
-		urgent = urgent or car.urgent
-	if urgent and fmod(_clock, 0.5) < 0.3:
-		_text("AMBULANCE - CLEAR IT!", Vector2(0, 40), s.x, 20, Color("ff6060"), HORIZONTAL_ALIGNMENT_CENTER)
+	var amb = null
+	for car in run.world._ambulances:
+		if amb == null or car.deadline < amb.deadline:
+			amb = car
+	if amb != null:
+		_draw_ambulance_timer(s, amb)
 	elif run.world.active_hazards() > 0 and fmod(_clock, 0.6) < 0.4:
 		_text("TAP THE HAZARD!", Vector2(0, 40), s.x, 20, Color("ffb040"), HORIZONTAL_ALIGNMENT_CENTER)
+
+
+## The most urgent ambulance: a draining bar across the header.
+func _draw_ambulance_timer(s: Vector2, car) -> void:
+	var k: float = clampf(car.deadline / car.deadline_max, 0.0, 1.0)
+	var r := Rect2(s.x / 2.0 - 90.0, 14.0, 180.0, 26.0)
+	var late := k < 0.3
+	var col := Color("3d8bff") if not late else (Color("ff3030") if fmod(_clock, 0.4) < 0.2 else Color("ff8a80"))
+	draw_rect(r, Color(1, 1, 1, 0.12))
+	draw_rect(Rect2(r.position, Vector2(r.size.x * k, r.size.y)), col)
+	draw_rect(r, Color.WHITE, false, 2.0)
+	_text("AMBULANCE  %ds" % ceili(maxf(car.deadline, 0.0)), Vector2(r.position.x, r.position.y + 20.0), r.size.x, 16, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	_text("get it there in time", Vector2(0, 62), s.x, 12, Color(1, 1, 1, 0.55), HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _heart(c: Vector2, r: float, col: Color) -> void:
@@ -292,17 +307,18 @@ func _draw_game_over(s: Vector2) -> void:
 		["Truck deliveries", str(run.world.delivery_count)],
 		["Average wait", "%.1fs" % avg],
 		["Light changes", str(w.light_changes)],
+		["Close calls", str(w.close_calls)],
 		["Upgrades taken", str(w.cards_played)],
 		["Houses and roads built", "%d / %d" % [w.houses_built, w.roads_built]],
 		["Ambulances saved", str(w.ambulances)],
 		["Hazards cleared", "%d / %d" % [w.cleared, w.crashes + w.roadworks]],
 		["Cars exploded", str(run.world.exploded_count)],
 	]
-	var y := 232.0
+	var y := 226.0
 	for row in rows:
 		_text(row[0], Vector2(40, y), 300, 20, Color(1, 1, 1, 0.8))
 		_text(row[1], Vector2(s.x - 240, y), 200, 22, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT)
-		y += 31.0
+		y += 29.0
 	_draw_graph(Rect2(30, y + 10, s.x - 60, 120))
 	if _over_clock > 1.0:
 		var pulse := 0.6 + 0.4 * sin(_clock * 4.0)
