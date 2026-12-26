@@ -10,5 +10,7 @@ build/
 *.keystore
 *.jks
 export_credentials.cfg
+.secrets/
+signing.env
 .env
 .env.*

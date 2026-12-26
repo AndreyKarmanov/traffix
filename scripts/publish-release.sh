@@ -20,7 +20,8 @@ Options:
   -h, --help             Show this help message
 
 Environment:
-  TRAFFIX_SIGNING_ENV    Path to signing env file (default: ~/.config/traffix/signing.env)
+  TRAFFIX_SIGNING_ENV    Path to signing env file (default: .secrets/signing.env,
+                         falling back to ~/.config/traffix/signing.env)
   GH_BIN                 Path to gh CLI binary override
 EOF
 }
@@ -28,7 +29,13 @@ EOF
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 PRESETS_FILE="$REPO_ROOT/export_presets.cfg"
-SIGNING_ENV="${TRAFFIX_SIGNING_ENV:-$HOME/.config/traffix/signing.env}"
+if [[ -n "${TRAFFIX_SIGNING_ENV:-}" ]]; then
+    SIGNING_ENV="$TRAFFIX_SIGNING_ENV"
+elif [[ -f "$REPO_ROOT/.secrets/signing.env" ]]; then
+    SIGNING_ENV="$REPO_ROOT/.secrets/signing.env"
+else
+    SIGNING_ENV="$HOME/.config/traffix/signing.env"
+fi
 
 BUILD_ONLY=false
 DRY_RUN=false
@@ -201,13 +208,17 @@ if [[ -z "$APK_OVERRIDE" ]]; then
     if [[ -z "${GODOT_ANDROID_KEYSTORE_RELEASE_PATH:-}" ]]; then
         if [[ ! -f "$SIGNING_ENV" ]]; then
             echo "error: signing env file not found at $SIGNING_ENV" >&2
-            echo "       Set GODOT_ANDROID_KEYSTORE_RELEASE_* or create $SIGNING_ENV." >&2
+            echo "       Run './scripts/secrets.sh pull' first (or set GODOT_ANDROID_KEYSTORE_RELEASE_* / TRAFFIX_SIGNING_ENV)." >&2
             exit 1
         fi
         set -a
         # shellcheck source=/dev/null
         source "$SIGNING_ENV"
         set +a
+    fi
+
+    if [[ -z "${GODOT_ANDROID_KEYSTORE_RELEASE_PATH:-}" && -f "$REPO_ROOT/.secrets/release.keystore" ]]; then
+        export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$REPO_ROOT/.secrets/release.keystore"
     fi
 
     if [[ -z "${GODOT_ANDROID_KEYSTORE_RELEASE_PATH:-}" || -z "${GODOT_ANDROID_KEYSTORE_RELEASE_USER:-}" || -z "${GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD:-}" ]]; then
