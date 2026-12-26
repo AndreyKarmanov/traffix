@@ -1,104 +1,104 @@
 {
  "cards": [
   {
-   "id": "stop_sign",
-   "name": "Stop Sign",
-   "desc": "Cars take turns, no tapping. Wears out after 36 cars.",
-   "target": "intersection",
-   "weight": 3,
-   "color": "c93a3a",
-   "start": 0,
-   "per_cars": 26
-  },
-  {
-   "id": "roundabout",
-   "name": "Roundabout",
-   "desc": "Cars flow round the ring. Wears out after 60 cars.",
-   "target": "intersection",
-   "weight": 2,
-   "color": "3a7fc9",
-   "start": 0,
-   "per_cars": 60
-  },
-  {
    "id": "right_on_red",
    "name": "Slip Lane",
-   "desc": "Right turns may go on red.",
+   "desc": "Right turns skip red",
    "target": "intersection",
    "weight": 4,
-   "color": "3aa86b",
+   "color": "38a86b",
    "start": 1,
-   "per_cars": 20
+   "per_cars": 25
   },
   {
-   "id": "timer_light",
-   "name": "Timer",
-   "desc": "The light flips itself every 6s. Wears out after 36 cars.",
-   "target": "intersection",
+   "id": "green_wave",
+   "name": "Green Wave",
+   "desc": "Linked lights flip together",
+   "target": "road",
    "weight": 3,
-   "color": "8a5bc9",
+   "color": "24b47e",
    "start": 1,
-   "per_cars": 30
+   "per_cars": 40
   },
   {
-   "id": "fast_intersection",
-   "name": "Fast Junction",
-   "desc": "Cars cross this junction much faster.",
-   "target": "intersection",
+   "id": "one_way",
+   "name": "One-Way",
+   "desc": "Fast single-direction street",
+   "target": "road",
    "weight": 3,
    "color": "d98b2a",
    "start": 1,
-   "per_cars": 30
+   "per_cars": 40
   },
   {
-   "id": "patience",
-   "name": "Patience",
-   "desc": "Cars here wait 5 seconds longer.",
+   "id": "loading_bay",
+   "name": "Loading Bays",
+   "desc": "Trucks pull off road",
+   "target": "road",
+   "weight": 3,
+   "color": "8c6d46",
+   "start": 1,
+   "per_cars": 35
+  },
+  {
+   "id": "shortcut_road",
+   "name": "Bypass Road",
+   "desc": "Build a new street",
+   "target": "link",
+   "weight": 3,
+   "color": "526071",
+   "start": 1,
+   "per_cars": 45
+  },
+  {
+   "id": "siren_override",
+   "name": "Siren Preempt",
+   "desc": "Ambulances auto-green",
    "target": "intersection",
    "weight": 3,
-   "color": "2aa5b5",
+   "color": "3d8bff",
    "start": 1,
-   "per_cars": 25
+   "per_cars": 40
   },
   {
    "id": "fast_road",
-   "name": "Fast Road",
-   "desc": "Cars drive 50% faster on this road.",
+   "name": "Express Lane",
+   "desc": "+50% street speed",
    "target": "road",
    "weight": 3,
-   "color": "c9a42a",
+   "color": "2aa198",
    "start": 1,
-   "per_cars": 25
+   "per_cars": 35
+  },
+  {
+   "id": "fast_intersection",
+   "name": "Quick Junction",
+   "desc": "Faster crossing & clear",
+   "target": "intersection",
+   "weight": 3,
+   "color": "e8a838",
+   "start": 1,
+   "per_cars": 35
+  },
+  {
+   "id": "patience",
+   "name": "Calm Drivers",
+   "desc": "+5s light patience",
+   "target": "intersection",
+   "weight": 3,
+   "color": "5c9ead",
+   "start": 1,
+   "per_cars": 35
   },
   {
    "id": "extra_life",
-   "name": "Spare Life",
-   "desc": "Gain one life.",
+   "name": "City Grant",
+   "desc": "+1 Heart",
    "target": "none",
-   "weight": 1,
+   "weight": 2,
    "color": "e0457b",
-   "start": 0,
+   "start": 1,
    "per_cars": 50
-  },
-  {
-   "id": "new_house",
-   "name": "New House",
-   "desc": "Build a house. More homes means more cars.",
-   "target": "spot",
-   "weight": 3,
-   "color": "7a6a52",
-   "start": 1,
-   "per_cars": 12
-  },
-  {
-   "id": "new_road",
-   "name": "New Road",
-   "desc": "Join two junctions with a new road. More routes.",
-   "target": "link",
-   "weight": 3,
-   "color": "5d6b7a",
-   "start": 1,
-   "per_cars": 30
   }
  ]
 }

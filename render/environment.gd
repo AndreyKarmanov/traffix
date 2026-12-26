@@ -1,0 +1,446 @@
+extends RefCounted
+## Cozy Daylight Miniature environment renderer:
+## Warm meadow patches, seeded trees & ponds, curved & straight raised sidewalks/curbs,
+## slate asphalt, zebra crosswalks, one-way arrows, express lane accents, loading bays,
+## historic plazas, green-wave/crossed-wire links, muted village houses (Lv1/Lv2/Lv3 Hub).
+
+const Geo = preload("res://sim/geo.gd")
+const Geometry = preload("res://render/geometry.gd")
+
+const GRASS := Color("dfe8d3")
+const GRASS_PATCH := Color("d4e0c4")
+const CURB := Color("ebe7dc")
+const CURB_SHADOW := Color(0.14, 0.18, 0.14, 0.18)
+const ASPHALT := Color("515763")
+const ASPHALT_DARK := Color("454b56")
+const LANE_LINE := Color(0.95, 0.94, 0.9, 0.52)
+const POND := Color("88c5d9")
+const POND_RIM := Color("c6dfb9")
+const WALLS := Color("f4f1e8")
+# Muted cozy-village architectural roof tones so bright cars pop cleanly against houses
+const ROOFS := [
+	Color("b8735b"), # muted terracotta
+	Color("76818e"), # weathered slate
+	Color("9e8268"), # warm timber
+	Color("c4a882"), # sandstone
+	Color("7f9482"), # muted sage
+]
+const INK := Color("2b2f38")
+const HOUSE_SCALE := 1.32
+
+var _trees: Array = [] # {pos, r, shade}
+var _ponds: Array = [] # {pos, r, angle}
+var _patches: Array = [] # {pos, r}
+var _road_anim: Dictionary = {} # road_index -> progress 0..1
+
+
+func populate_scenery(world, seed_val: int = 1) -> void:
+	_trees.clear()
+	_ponds.clear()
+	_patches.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val * 31337 + 17
+	var bounds := _world_bounds(world).grow(30.0)
+	for i in 12:
+		_patches.append({
+			"pos": Vector2(rng.randf_range(bounds.position.x, bounds.end.x), rng.randf_range(bounds.position.y, bounds.end.y)),
+			"r": rng.randf_range(12.0, 26.0),
+		})
+	for i in 2:
+		for attempt in 20:
+			var p := Vector2(rng.randf_range(bounds.position.x + 8, bounds.end.x - 8), rng.randf_range(bounds.position.y + 8, bounds.end.y - 8))
+			var r := rng.randf_range(6.5, 10.5)
+			if _scenery_clear(world, p, r + 5.5):
+				_ponds.append({"pos": p, "r": r, "angle": rng.randf() * TAU})
+				break
+	for i in 55:
+		var p := Vector2(rng.randf_range(bounds.position.x, bounds.end.x), rng.randf_range(bounds.position.y, bounds.end.y))
+		var r := rng.randf_range(1.6, 2.9)
+		if _scenery_clear(world, p, r + 4.2):
+			_trees.append({"pos": p, "r": r, "shade": rng.randf()})
+
+
+func prune_scenery(world) -> void:
+	_trees = _trees.filter(func(t): return _scenery_clear(world, t.pos, t.r + 3.8))
+	_ponds = _ponds.filter(func(pd): return _scenery_clear(world, pd.pos, pd.r + 4.8))
+
+
+func animate_new_roads(indices: Array) -> void:
+	for idx in indices:
+		_road_anim[idx] = 0.0
+
+
+func update(dt: float) -> void:
+	var done: Array = []
+	for k in _road_anim:
+		_road_anim[k] = minf(1.0, float(_road_anim[k]) + dt * 1.7)
+		if _road_anim[k] >= 1.0:
+			done.append(k)
+	for k in done:
+		_road_anim.erase(k)
+
+
+func _world_bounds(world) -> Rect2:
+	var rect := Rect2(world.intersections[0].pos, Vector2.ZERO)
+	for n in world.intersections:
+		rect = rect.expand(n.pos)
+	for r in world.roads:
+		if r.has("center_pts"):
+			for pt in r.center_pts:
+				rect = rect.expand(pt)
+		else:
+			rect = rect.expand(r.p_b)
+	return rect
+
+
+func _scenery_clear(world, p: Vector2, pad: float) -> bool:
+	for r in world.roads:
+		if world._dist_to_road(p, r) < world.tuning.box_size * 0.65 + pad:
+			return false
+	for n in world.intersections:
+		if n.pos.distance_to(p) < n.half * 1.5 + pad:
+			return false
+	for h in world.houses:
+		if Geometry.house_center(h, world.tuning).distance_to(p) < 4.5 + pad:
+			return false
+	for pd in _ponds:
+		if pd.pos.distance_to(p) < pd.r + pad:
+			return false
+	return true
+
+
+func draw_ground(ci: CanvasItem, screen_rect: Rect2, world, offset: Vector2, ppu: float, wave: int) -> void:
+	var warmth := clampf((wave - 1) * 0.06, 0.0, 0.32)
+	var bg := GRASS.lerp(Color("e8dfb9"), warmth)
+	var patch_col := GRASS_PATCH.lerp(Color("dfd4a8"), warmth)
+	ci.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	ci.draw_rect(screen_rect, bg)
+	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
+	for pa in _patches:
+		ci.draw_circle(pa.pos, pa.r, patch_col)
+	for pd in _ponds:
+		ci.draw_circle(pd.pos, pd.r + 1.0, POND_RIM)
+		ci.draw_circle(pd.pos, pd.r, POND)
+		ci.draw_arc(pd.pos + Vector2(-pd.r * 0.2, -pd.r * 0.2), pd.r * 0.55, 0.2, 1.5, 16, Color(1, 1, 1, 0.35), 0.35)
+
+
+func _road_polyline(r: Dictionary, prog: float) -> PackedVector2Array:
+	var pts: PackedVector2Array = r.get("center_pts", PackedVector2Array([r.p_a, r.p_b]))
+	if prog >= 0.999 or pts.size() < 2:
+		return pts
+	if r.has("center_path"):
+		var cp = r.center_path
+		var max_s: float = cp.length * clampf(prog, 0.0, 1.0)
+		var out := PackedVector2Array([cp.points[0]])
+		for i in range(1, cp.points.size()):
+			var cs: float = float(cp.cum[i])
+			if cs <= max_s:
+				out.append(cp.points[i])
+			else:
+				var prev_s: float = float(cp.cum[i - 1])
+				var t := (max_s - prev_s) / maxf(cs - prev_s, 0.0001)
+				out.append(cp.points[i - 1].lerp(cp.points[i], t))
+				break
+		if out.size() < 2:
+			out.append(cp.pose(max_s).pos)
+		return out
+	return PackedVector2Array([r.p_a, r.p_a.lerp(r.p_b, prog)])
+
+
+func _shift_poly(pts: PackedVector2Array, shift: Vector2) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	out.resize(pts.size())
+	for i in pts.size():
+		out[i] = pts[i] + shift
+	return out
+
+
+func _draw_road_ribbon(ci: CanvasItem, pts: PackedVector2Array, width: float, col: Color, cap_start: bool, cap_end: bool, shift: Vector2 = Vector2.ZERO) -> void:
+	if pts.size() < 2:
+		return
+	var hw := width * 0.5
+	var left := PackedVector2Array()
+	var right := PackedVector2Array()
+	var n := pts.size()
+	for i in n:
+		var t := Vector2.ZERO
+		if i > 0:
+			t += (pts[i] - pts[i - 1]).normalized()
+		if i < n - 1:
+			t += (pts[i + 1] - pts[i]).normalized()
+		if t.length_squared() < 0.0001:
+			t = (pts[1] - pts[0]).normalized()
+		else:
+			t = t.normalized()
+		var rgt := Geo.right_of(t)
+		var p := pts[i] + shift
+		left.append(p - rgt * hw)
+		right.append(p + rgt * hw)
+	for i in range(n - 1):
+		if pts[i].distance_squared_to(pts[i + 1]) < 0.0004:
+			continue
+		var quad := PackedVector2Array([left[i], right[i], right[i + 1], left[i + 1]])
+		ci.draw_colored_polygon(quad, col)
+	if cap_start:
+		ci.draw_circle(pts[0] + shift, hw, col)
+	if cap_end:
+		ci.draw_circle(pts[n - 1] + shift, hw, col)
+
+
+func draw_roads(ci: CanvasItem, world, clock: float) -> void:
+	var box: float = world.tuning.box_size
+	var half := box / 2.0
+	var curb_w := box + 2.2
+
+	# 1. Ground shadow under curbs (crisp ribbon geometry, zero AA blur)
+	var sh := Vector2(0.4, 0.65)
+	for r in world.roads:
+		var prog := float(_road_anim.get(r.index, 1.0))
+		var pts := _road_polyline(r, prog)
+		_draw_road_ribbon(ci, pts, curb_w + 0.3, CURB_SHADOW, r.a != null, r.b != null, sh)
+	for n in world.intersections:
+		ci.draw_circle(n.pos + sh, half * 1.38 + 0.6, CURB_SHADOW)
+
+	# 2. Raised sidewalks / curbs
+	for r in world.roads:
+		var prog := float(_road_anim.get(r.index, 1.0))
+		var pts := _road_polyline(r, prog)
+		_draw_road_ribbon(ci, pts, curb_w, CURB, r.a != null, r.b != null)
+	for n in world.intersections:
+		var col := Color("e6c8a8") if n.historic else CURB
+		ci.draw_circle(n.pos, half * 1.38 + 0.5, col)
+
+	# 3. Asphalt surface + Express Lane / Loading Bay cues
+	for r in world.roads:
+		var prog := float(_road_anim.get(r.index, 1.0))
+		var pts := _road_polyline(r, prog)
+		_draw_road_ribbon(ci, pts, box, ASPHALT, r.a != null, r.b != null)
+		if r.lane_ab.speed_mult > 1.0:
+			_draw_express_accents(ci, r, box, prog, clock)
+		if r.lane_ab.loading_bay:
+			_draw_loading_bays(ci, world, r)
+	for n in world.intersections:
+		var ncol := Color("6e5d52") if n.historic else ASPHALT
+		ci.draw_circle(n.pos, half * 1.24, ncol)
+		if n.historic:
+			ci.draw_arc(n.pos, half * 1.24, 0.0, TAU, 28, Color("d49b6a"), 0.42)
+
+	# 4. Lane markings, one-way arrows, edge badges along straight or curved paths
+	for r in world.roads:
+		var prog := float(_road_anim.get(r.index, 1.0))
+		if r.has("center_path"):
+			var cp = r.center_path
+			var s_from: float = (half + 1.2) if r.a != null else 0.0
+			var s_to: float = cp.length * prog - ((half + 1.2) if (r.b != null and prog >= 0.99) else 0.0)
+			if s_to > s_from + 0.5:
+				if r.lane_ba.one_way_closed:
+					_draw_one_way_arrows_path(ci, cp, s_from, s_to, clock)
+				else:
+					var dist := s_from
+					while dist < s_to:
+						var p0: Vector2 = cp.pose(dist).pos
+						var p1: Vector2 = cp.pose(minf(dist + 1.7, s_to)).pos
+						ci.draw_line(p0, p1, LANE_LINE, 0.28)
+						dist += 3.2
+		else:
+			var d: Vector2 = r.dir
+			var p_b: Vector2 = r.p_a.lerp(r.p_b, prog)
+			var from: Vector2 = r.p_a + d * (half + 1.2) if r.a != null else r.p_a
+			var to: Vector2 = p_b - d * (half + 1.2) if r.b != null else p_b
+			var total := from.distance_to(to)
+			if r.lane_ba.one_way_closed:
+				_draw_one_way_arrows(ci, from, to, d, clock)
+			else:
+				var dist := 0.0
+				while dist < total:
+					ci.draw_line(from + d * dist, from + d * minf(dist + 1.7, total), LANE_LINE, 0.28)
+					dist += 3.2
+
+		if r.b == null and prog >= 0.99:
+			var ed: Vector2 = r.get("end_dir", r.dir)
+			var side := Geo.right_of(ed) * (half + 0.45)
+			var is_freight: bool = r.lane_ba.freight_corridor
+			var edge_col := Color("f08a24") if is_freight else Color("d8ddd0")
+			ci.draw_line(r.p_b - side, r.p_b + side, edge_col, 0.65)
+			if is_freight:
+				var pulse := 0.65 + 0.35 * sin(clock * 5.0)
+				ci.draw_line(r.p_b - ed * 2.4 - side * 0.5, r.p_b - ed * 0.8, Color("ffaa33", pulse), 0.5)
+				ci.draw_line(r.p_b - ed * 2.4 + side * 0.5, r.p_b - ed * 0.8, Color("ffaa33", pulse), 0.5)
+
+	# 5. Zebra crosswalks cleanly behind intersection stop bars
+	for n in world.intersections:
+		if n.arms.size() < 3:
+			continue
+		for arm in n.arms:
+			var along: Vector2 = arm.dir
+			var across: Vector2 = Geo.right_of(along)
+			var base: Vector2 = n.pos + along * (n.half + 1.85)
+			for k in range(-2, 3):
+				var p: Vector2 = base + across * (k * 1.1)
+				ci.draw_line(p - along * 0.42, p + along * 0.42, Color(1, 1, 1, 0.58), 0.42)
+
+	# 6. Green Wave & Crossed Wires link conduits
+	for gw in world.green_wave_links:
+		var a: Vector2 = world.intersections[gw.a].pos
+		var b: Vector2 = world.intersections[gw.b].pos
+		var col := Color(0.2, 0.9, 0.55, 0.45 + 0.25 * sin(clock * 4.0))
+		ci.draw_line(a, b, col, 0.55)
+	for cw in world.crossed_wire_links:
+		var a: Vector2 = world.intersections[cw.a].pos
+		var b: Vector2 = world.intersections[cw.b].pos
+		var col := Color(0.95, 0.35, 0.25, 0.5 + 0.3 * sin(clock * 6.0))
+		ci.draw_line(a, b, col, 0.6)
+
+
+func _draw_express_accents(ci: CanvasItem, r: Dictionary, box: float, prog: float, clock: float) -> void:
+	if not r.has("center_path"):
+		return
+	var cp = r.center_path
+	var max_s: float = cp.length * prog
+	var off: float = box * 0.44
+	var col := Color(0.16, 0.63, 0.6, 0.55 + 0.2 * sin(clock * 4.5))
+	var left_pts := PackedVector2Array()
+	var right_pts := PackedVector2Array()
+	var steps := 14
+	for i in steps + 1:
+		var s := lerpf(3.4, maxf(3.4, max_s - (3.4 if r.b != null else 0.4)), float(i) / float(steps))
+		var pose: Dictionary = cp.pose(s)
+		var rgt: Vector2 = Geo.right_of(pose.heading)
+		left_pts.append(pose.pos - rgt * off)
+		right_pts.append(pose.pos + rgt * off)
+	if left_pts.size() >= 2:
+		ci.draw_polyline(left_pts, col, 0.3, true)
+		ci.draw_polyline(right_pts, col, 0.3, true)
+
+
+func _draw_one_way_arrows(ci: CanvasItem, from: Vector2, to: Vector2, d: Vector2, clock: float) -> void:
+	var total := from.distance_to(to)
+	var side := Geo.right_of(d)
+	var shift := fmod(clock * 4.0, 5.5)
+	var dist := shift
+	while dist < total - 1.5:
+		var c: Vector2 = from + d * dist
+		var col := Color(1.0, 0.82, 0.28, 0.72)
+		ci.draw_line(c - d * 0.9 - side * 1.2, c + d * 0.7, col, 0.36)
+		ci.draw_line(c - d * 0.9 + side * 1.2, c + d * 0.7, col, 0.36)
+		dist += 5.5
+
+
+func _draw_one_way_arrows_path(ci: CanvasItem, cp, s_from: float, s_to: float, clock: float) -> void:
+	var shift := fmod(clock * 4.0, 5.5)
+	var dist := s_from + shift
+	var col := Color(1.0, 0.82, 0.28, 0.72)
+	while dist < s_to - 1.5:
+		var pose: Dictionary = cp.pose(dist)
+		var d: Vector2 = pose.heading
+		var side := Geo.right_of(d)
+		var c: Vector2 = pose.pos
+		ci.draw_line(c - d * 0.9 - side * 1.2, c + d * 0.7, col, 0.36)
+		ci.draw_line(c - d * 0.9 + side * 1.2, c + d * 0.7, col, 0.36)
+		dist += 5.5
+
+
+func _draw_loading_bays(ci: CanvasItem, world, r: Dictionary) -> void:
+	for h in world.houses:
+		if h.lane == r.lane_ab or h.lane == r.lane_ba:
+			var pose: Dictionary = h.lane.pose_at(h.lane_s)
+			var bay_p: Vector2 = pose.pos + Geo.right_of(pose.heading) * (world.tuning.box_size * 0.48)
+			ci.draw_circle(bay_p, 2.3, ASPHALT_DARK)
+			ci.draw_arc(bay_p, 2.3, 0.0, TAU, 16, Color("d4a84f"), 0.22)
+
+
+func draw_trees(ci: CanvasItem, clock: float) -> void:
+	for t in _trees:
+		var sway := Vector2(sin(clock * 1.4 + t.pos.x * 0.3) * 0.12, 0.0)
+		var base := Color("6fa863").lerp(Color("4e8a4c"), t.shade)
+		var top := base.lightened(0.16)
+		ci.draw_circle(t.pos + Vector2(0.55, 0.7), t.r * 1.05, Color(0.12, 0.18, 0.12, 0.18))
+		ci.draw_circle(t.pos + sway, t.r, base)
+		ci.draw_circle(t.pos + sway + Vector2(-t.r * 0.2, -t.r * 0.22), t.r * 0.62, top)
+
+
+func draw_houses(ci: CanvasItem, world, clock: float, offset: Vector2, ppu: float) -> void:
+	for h in world.houses:
+		var pose: Dictionary = h.lane.pose_at(h.lane_s)
+		var c := Geometry.house_center(h, world.tuning)
+		var heading: Vector2 = pose.heading
+		if h.is_hub or h.level >= 3:
+			_draw_hub(ci, c, heading, clock, offset, ppu)
+		elif h.level == 2:
+			_draw_shop_lv2(ci, c, heading, h, offset, ppu, world.tuning.deliveries_per_upgrade)
+		else:
+			_draw_house_at(ci, c, heading, ROOFS[h.id % ROOFS.size()], h, offset, ppu, world.tuning.deliveries_per_upgrade)
+		if h.burst or h.surge_timer > 0.0:
+			var pulse := 0.5 + 0.5 * sin(clock * 8.0)
+			var k := 1.0 - clampf(h.surge_timer / 5.0, 0.0, 1.0)
+			ci.draw_arc(c, 4.3, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.15), 24, Color(1.0, 0.52, 0.2, 0.65 + 0.35 * pulse), 0.55)
+
+
+func _draw_house_at(ci: CanvasItem, c: Vector2, t: Vector2, roof: Color, h, offset: Vector2, ppu: float, per_upg: int) -> void:
+	var frame := Transform2D(t * HOUSE_SCALE, Geo.right_of(t) * HOUSE_SCALE, c)
+	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
+	ci.draw_set_transform_matrix(base * frame)
+	# Driveway apron joining road curb
+	ci.draw_rect(Rect2(-0.85, -3.5, 1.7, 1.6), Color(0.82, 0.8, 0.74))
+	# Drop shadow
+	ci.draw_rect(Rect2(-1.9, -1.7, 4.5, 4.5), Color(0.12, 0.16, 0.12, 0.2))
+	# Walls + muted dual-tone pitched roof
+	ci.draw_rect(Rect2(-2.2, -2.2, 4.4, 4.4), WALLS)
+	ci.draw_rect(Rect2(-1.85, -1.85, 3.7, 1.85), roof.lightened(0.08))
+	ci.draw_rect(Rect2(-1.85, 0.0, 3.7, 1.85), roof.darkened(0.14))
+	# Ridge line + little chimney
+	ci.draw_line(Vector2(-1.85, 0.0), Vector2(1.85, 0.0), Color(1, 1, 1, 0.28), 0.22)
+	ci.draw_rect(Rect2(0.7, -1.2, 0.65, 0.65), Color(0.92, 0.9, 0.86))
+	# Tiny door facing road
+	ci.draw_rect(Rect2(-0.4, -2.25, 0.8, 0.6), Color(0.32, 0.22, 0.16))
+	# Subtle delivery progress pips toward Lv2
+	if h.deliveries > 0 and per_upg > 0:
+		var prog := mini(h.deliveries, per_upg)
+		for k in per_upg:
+			var px := (k - (per_upg - 1) * 0.5) * 0.9
+			var pip_col := Color("e8a838") if k < prog else Color(0.2, 0.22, 0.26, 0.3)
+			ci.draw_circle(Vector2(px, 1.2), 0.28, pip_col)
+	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
+
+
+func _draw_shop_lv2(ci: CanvasItem, c: Vector2, t: Vector2, h, offset: Vector2, ppu: float, per_upg: int) -> void:
+	var frame := Transform2D(t * 1.38, Geo.right_of(t) * 1.38, c)
+	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
+	ci.draw_set_transform_matrix(base * frame)
+	ci.draw_rect(Rect2(-0.95, -3.5, 1.9, 1.6), Color("dad6cc"))
+	ci.draw_rect(Rect2(-2.05, -1.75, 4.75, 4.6), Color(0.12, 0.14, 0.16, 0.22))
+	ci.draw_rect(Rect2(-2.4, -2.2, 4.8, 4.4), Color("f7f3ea"))
+	ci.draw_rect(Rect2(-2.05, -1.85, 4.1, 3.7), Color("a8744f"))
+	# Warm cream/timber awning along road side
+	for k in 4:
+		var acol := Color("f8f2e4") if k % 2 == 0 else Color("8c5c3a")
+		ci.draw_rect(Rect2(-2.05 + k * 1.025, -2.2, 1.025, 0.58), acol)
+	# Small skylight
+	ci.draw_rect(Rect2(-0.7, -0.5, 1.4, 1.2), Color("9fc4d4"))
+	# Delivery pips toward Lv3 Hub
+	var need := maxi(1, per_upg)
+	var have := clampi(h.deliveries - per_upg, 0, need)
+	for k in need:
+		var px := (k - (need - 1) * 0.5) * 0.9
+		var pip_col := Color("ffd23f") if k < have else Color(0.2, 0.22, 0.26, 0.32)
+		ci.draw_circle(Vector2(px, 1.25), 0.28, pip_col)
+	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
+
+
+func _draw_hub(ci: CanvasItem, c: Vector2, t: Vector2, clock: float, offset: Vector2, ppu: float) -> void:
+	var frame := Transform2D(t * 1.45, Geo.right_of(t) * 1.45, c)
+	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
+	var pulse := 0.5 + 0.5 * sin(clock * 4.5)
+	ci.draw_circle(c, 5.1, Color(1.0, 0.55, 0.22, 0.16 + 0.12 * pulse))
+	ci.draw_set_transform_matrix(base * frame)
+	ci.draw_rect(Rect2(-1.0, -3.5, 2.0, 1.6), Color("d8d4ca"))
+	ci.draw_rect(Rect2(-2.2, -1.8, 5.1, 4.9), Color(0.12, 0.14, 0.16, 0.25))
+	ci.draw_rect(Rect2(-2.6, -2.3, 5.2, 4.6), Color("faf6ee"))
+	ci.draw_rect(Rect2(-2.2, -1.9, 4.4, 3.8), Color("c96a42"))
+	# Striped awning along front edge
+	for k in 5:
+		var acol := Color("fff8ee") if k % 2 == 0 else Color("a84336")
+		ci.draw_rect(Rect2(-2.2 + k * 0.88, -2.3, 0.88, 0.65), acol)
+	# Rooftop skylight
+	ci.draw_rect(Rect2(-0.9, -0.5, 1.8, 1.5), Color("8cc8e0"))
+	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))

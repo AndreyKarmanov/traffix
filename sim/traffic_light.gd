@@ -39,10 +39,10 @@ func tap() -> void:
 		state = State.GREEN # tapped back before the switch completed
 
 
-func tick(dt: float) -> void:
+func tick(dt: float, box_empty: bool = true) -> void:
 	if state != State.CLEARING:
 		return
-	_timer -= dt
-	if _timer <= 0.0:
+	_timer = maxf(0.0, _timer - dt)
+	if _timer <= 0.0 and box_empty:
 		current = target
 		state = State.GREEN

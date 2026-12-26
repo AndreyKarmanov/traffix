@@ -1,34 +1,87 @@
 extends RefCounted
-## A roguelike run: endless traffic that speeds up, with cards that drop onto the
-## map and must be picked up. Owns the World; the renderer and input call into this.
+## A Traffix v2 roguelike run: starts on 1 organic curved intersection, expands
+## slowly (every 2nd wave, up to 4 intersections), and drops persistent on-map
+## upgrade pickups at wave milestones so players choose when to pause and draft.
 
 const World = preload("res://sim/world.gd")
 const Tuning = preload("res://sim/tuning.gd")
+const CityExpander = preload("res://sim/city_expander.gd")
 
-enum State { PLAYING, PLACING, OVER }
+enum State { TITLE, PLAYING, EXPANDING, DRAFTING, PLACING, PAUSED, OVER }
 
 const CARDS_PATH := "res://data/cards.json"
+const CURSES_PATH := "res://data/curses.json"
 const RUN_PATH := "res://data/run.json"
+const EXPAND_DURATION := 1.15
+const BASE_WAVE_TARGET := 18
 
 var world
 var rng := RandomNumberGenerator.new()
 var state := State.PLAYING
-var pickups: Array = [] # {card, pos, age, ttl} lying on the map
-var placing := "" # card waiting for the player to choose where it goes (the game is paused meanwhile)
+var wave := 1
+var wave_target := BASE_WAVE_TARGET
+var draft_offers: Array = [] # [{card, curse}]
+var draft_is_bargain := false
+var pending_offer: Dictionary = {} # currently being placed
+var placing := "" # card id currently being placed
 var cards: Array = []
+var curses: Array = []
 var settings: Dictionary = {}
-var given: Dictionary = {} # card id -> copies handed out (hand, map or played)
-var _next_drop := 0
+var given: Dictionary = {} # card id -> copies drafted
+var pickups: Array = [] # [{id, pos, bargain, age}] persistent on-map upgrade drops
+var _active_pickup: Dictionary = {}
+var _next_pickup_id := 1
+var _expand_timer := 0.0
+var _prev_state := State.PLAYING
+var _next_drop := BASE_WAVE_TARGET
+var _first_tap_done := false
+var _title_auto_timer := 0.0
 
 
-func _init(p_tuning = null, seed_value: int = 1, map = null, p_cards = null, p_settings = null) -> void:
+func _init(p_tuning = null, seed_value: int = 1, map = null, p_cards = null, p_settings = null, p_curses = null) -> void:
 	rng.seed = seed_value
 	var tuning = p_tuning if p_tuning != null else Tuning.load_default()
-	world = World.new(tuning, seed_value, map)
+	var start_map = map if map != null else CityExpander.initial_map(seed_value)
+	world = World.new(tuning, seed_value, start_map)
 	world.flow = true
 	cards = p_cards if p_cards != null else _load_list(CARDS_PATH, "cards")
+	curses = p_curses if p_curses != null else _load_list(CURSES_PATH, "curses")
 	settings = p_settings if p_settings != null else _load_dict(RUN_PATH)
-	_next_drop = int(settings.get("first_drop", 4))
+	wave = 1
+	wave_target = BASE_WAVE_TARGET
+	_next_drop = wave_target
+
+
+func start_in_title() -> void:
+	state = State.TITLE
+	_title_auto_timer = 3.5
+	# Pre-warm 6 seconds of live demo traffic so cars are already cruising on frame 1
+	for i in 60:
+		world.advance(0.1)
+	world.lives = world.tuning.lives
+	world.overflowed = false
+	world.drain_events()
+
+
+func begin_play() -> void:
+	state = State.PLAYING
+	_first_tap_done = false
+	world.spawning_enabled = true
+
+
+func pause() -> void:
+	if state == State.PLAYING or state == State.EXPANDING or state == State.DRAFTING or state == State.PLACING:
+		_prev_state = state
+		state = State.PAUSED
+
+
+func resume() -> void:
+	if state == State.PAUSED:
+		state = _prev_state
+
+
+func mark_first_tap() -> void:
+	_first_tap_done = true
 
 
 static func _load_dict(path: String) -> Dictionary:
@@ -50,43 +103,220 @@ func card_def(id: String) -> Dictionary:
 	return {}
 
 
-## How many copies of a card the run has earned so far: a start amount plus one per `per_cars` cars.
+func curse_def(id: String) -> Dictionary:
+	for c in curses:
+		if c.id == id:
+			return c
+	return {}
+
+
 func allowed(id: String) -> int:
 	var def := card_def(id)
-	return int(def.get("start", 1)) + int(world.stats.completed / maxf(float(def.get("per_cars", 25)), 1.0))
+	return int(def.get("start", 1)) + int(world.stats.completed / maxf(float(def.get("per_cars", 35)), 1.0))
 
 
 func supply_left(id: String) -> int:
 	return allowed(id) - int(given.get(id, 0))
 
 
+func max_pickups() -> int:
+	return int(settings.get("max_pickups", 2))
+
+
+func pickup_radius() -> float:
+	return float(settings.get("pickup_radius", 8.5))
+
+
+func can_dismiss_draft() -> bool:
+	return state == State.DRAFTING and not _active_pickup.is_empty()
+
+
 func advance(dt: float) -> void:
-	if state != State.PLAYING:
-		return
-	world.advance(dt)
-	if world.is_game_over():
-		state = State.OVER
-		return
-	for p in pickups:
-		p.age += dt
-	var kept: Array = []
-	for p in pickups:
-		if p.age >= p.ttl:
-			given[p.card] -= 1 # the copy goes back into the supply
-			world.events.append({"type": "pickup_expired", "at": p.pos})
+	match state:
+		State.TITLE:
+			_title_auto_timer -= dt
+			if _title_auto_timer <= 0.0:
+				_title_auto_timer = 4.2
+				if not world.intersections.is_empty():
+					world.intersections[0].light.tap()
+			world.advance(dt)
+			if world.is_game_over():
+				world.lives = world.tuning.lives
+				world.overflowed = false
+		State.EXPANDING:
+			for p in pickups:
+				p.age += dt
+			world.spawning_enabled = false
+			world.advance(dt)
+			_expand_timer -= dt
+			if _expand_timer <= 0.0:
+				world.spawning_enabled = true
+				state = State.PLAYING
+		State.PLAYING:
+			for p in pickups:
+				p.age += dt
+			world.advance(dt)
+			if world.is_game_over():
+				state = State.OVER
+				return
+			if world.stats.completed >= wave_target:
+				_trigger_wave_complete()
+		_:
+			return
+
+
+func _trigger_wave_complete() -> void:
+	world.events.append({"type": "wave_complete", "wave": wave})
+	var cleared_wave := wave
+	wave += 1
+	wave_target += BASE_WAVE_TARGET + wave * 5
+	_next_drop = wave_target
+	# Drop an upgrade pickup on the map (persistent until tapped; cap max_pickups)
+	_spawn_pickup(wave >= 3)
+	# Expand only on every 2nd wave (Waves 2, 4, 6 -> up to MAX_NODES = 4)
+	if (cleared_wave + 1) % 2 == 0 and CityExpander.can_expand(world):
+		world.spawning_enabled = false
+		var res := CityExpander.expand(world, rng)
+		if res.get("ok", false):
+			state = State.EXPANDING
+			_expand_timer = EXPAND_DURATION
+			return
+	world.spawning_enabled = true
+
+
+func _spawn_pickup(is_bargain: bool) -> bool:
+	if pickups.size() >= max_pickups():
+		return false
+	var pos := _find_pickup_spot()
+	var id := _next_pickup_id
+	_next_pickup_id += 1
+	var p := {"id": id, "pos": pos, "bargain": is_bargain, "age": 0.0}
+	pickups.append(p)
+	world.events.append({"type": "pickup_spawned", "id": id, "pos": pos, "bargain": is_bargain})
+	return true
+
+
+func _find_pickup_spot() -> Vector2:
+	var bounds := Rect2(world.intersections[0].pos, Vector2.ZERO)
+	for n in world.intersections:
+		bounds = bounds.expand(n.pos)
+	for r in world.roads:
+		if r.has("center_pts"):
+			for pt in r.center_pts:
+				bounds = bounds.expand(pt)
 		else:
-			kept.append(p)
-	pickups = kept
-	if world.stats.completed >= _next_drop and pickups.size() < int(settings.get("max_pickups", 3)):
-		if _spawn_pickup():
-			_next_drop = world.stats.completed + rng.randi_range(int(settings.get("drop_gap_min", 5)), int(settings.get("drop_gap_max", 9)))
+			bounds = bounds.expand(r.p_b)
+	# Keep pickups well inside camera framing bounds so they are never clipped
+	bounds = bounds.grow(-4.0)
+	if bounds.size.x < 10.0 or bounds.size.y < 10.0:
+		bounds = bounds.grow(10.0)
+	for attempt in 80:
+		var cand := Vector2(
+			rng.randf_range(bounds.position.x, bounds.end.x),
+			rng.randf_range(bounds.position.y, bounds.end.y)
+		)
+		if _pickup_spot_clear(cand):
+			return cand
+	# Fallback well inside the town meadow near the first intersection
+	for ang_deg in [45.0, -45.0, 135.0, -135.0, 20.0, 160.0]:
+		var fallback: Vector2 = world.intersections[0].pos + Vector2.from_angle(deg_to_rad(ang_deg)) * 18.0
+		if _pickup_spot_clear(fallback):
+			return fallback
+	return world.intersections[0].pos + Vector2(15.0, -15.0)
 
 
-## A card id drawn by weight from those still in supply (and usable somewhere).
-func _pick_card() -> String:
-	var pool: Array = cards.filter(func(c): return supply_left(c.id) > 0 and _usable(c))
+func _pickup_spot_clear(p: Vector2) -> bool:
+	for r in world.roads:
+		if world._dist_to_road(p, r) < world.tuning.box_size + 5.5:
+			return false
+	for n in world.intersections:
+		if n.pos.distance_to(p) < n.half * 2.5 + 4.0:
+			return false
+	for h in world.houses:
+		if world.house_center(h).distance_to(p) < 7.5:
+			return false
+	for existing in pickups:
+		if existing.pos.distance_to(p) < 12.0:
+			return false
+	return true
+
+
+## Tap an on-map upgrade pickup near `world_pos`. Opens Bargain Draft immediately.
+func tap_pickup(world_pos: Vector2) -> bool:
+	if state != State.PLAYING and state != State.EXPANDING:
+		return false
+	var best_idx := -1
+	var best_d := pickup_radius()
+	for i in pickups.size():
+		var d: float = pickups[i].pos.distance_to(world_pos)
+		if d <= best_d:
+			best_d = d
+			best_idx = i
+	if best_idx < 0:
+		return false
+	var picked: Dictionary = pickups[best_idx]
+	pickups.remove_at(best_idx)
+	_active_pickup = picked
+	world.stats.pickups += 1
+	world.spawning_enabled = false
+	_open_draft(bool(picked.get("bargain", wave >= 3)))
+	return true
+
+
+func _open_draft(is_bargain = null) -> void:
+	draft_is_bargain = (wave >= 3) if is_bargain == null else bool(is_bargain)
+	draft_offers = _build_draft(draft_is_bargain)
+	if draft_offers.is_empty():
+		_active_pickup = {}
+		world.spawning_enabled = true
+		state = State.PLAYING
+		return
+	state = State.DRAFTING
+
+
+## Put the active pickup back onto the map and resume playing.
+func dismiss_draft() -> void:
+	if state != State.DRAFTING:
+		return
+	if not _active_pickup.is_empty():
+		pickups.append(_active_pickup)
+		_active_pickup = {}
+	draft_offers = []
+	draft_is_bargain = false
+	pending_offer = {}
+	placing = ""
+	world.spawning_enabled = true
+	state = State.PLAYING
+
+
+func _build_draft(is_bargain: bool = false) -> Array:
+	var pool: Array = cards.filter(func(c): return _usable(c) and (c.id != "extra_life" or world.lives < world.tuning.lives))
 	if pool.is_empty():
-		return ""
+		return []
+	var chosen_cards: Array = []
+	var remaining := pool.duplicate()
+	while chosen_cards.size() < 3 and not remaining.is_empty():
+		var picked: Dictionary = _weighted_pick(remaining)
+		chosen_cards.append(picked)
+		remaining.erase(picked)
+
+	# Bargain Drafts pair each upgrade with a Curse
+	var eligible_curses: Array = []
+	if is_bargain:
+		eligible_curses = curses.filter(func(cu): return world.can_apply_curse(cu.id))
+		_shuffle(eligible_curses)
+
+	var offers: Array = []
+	for i in chosen_cards.size():
+		var c: Dictionary = chosen_cards[i]
+		var curse_id := ""
+		if is_bargain and c.id != "extra_life" and i < eligible_curses.size():
+			curse_id = str(eligible_curses[i].id)
+		offers.append({"card": str(c.id), "curse": curse_id})
+	return offers
+
+
+func _weighted_pick(pool: Array) -> Dictionary:
 	var total := 0.0
 	for c in pool:
 		total += float(c.get("weight", 1))
@@ -94,8 +324,16 @@ func _pick_card() -> String:
 	for c in pool:
 		r -= float(c.get("weight", 1))
 		if r < 0.0:
-			return c.id
-	return pool[0].id
+			return c
+	return pool[0]
+
+
+func _shuffle(arr: Array) -> void:
+	for i in range(arr.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var t = arr[i]
+		arr[i] = arr[j]
+		arr[j] = t
 
 
 func _usable(def: Dictionary) -> bool:
@@ -106,81 +344,58 @@ func _usable(def: Dictionary) -> bool:
 	return def.target == "none" or not valid_targets(def.id).is_empty()
 
 
-func _spawn_pickup() -> bool:
-	var id := _pick_card()
-	if id == "":
+## Player picked one of the 3 draft offers.
+func choose_draft(index: int) -> bool:
+	if state != State.DRAFTING or index < 0 or index >= draft_offers.size():
 		return false
-	var pos := _random_spot()
-	if pos == Vector2.INF:
+	var offer: Dictionary = draft_offers[index]
+	var def := card_def(offer.card)
+	if def.is_empty():
 		return false
-	given[id] = given.get(id, 0) + 1
-	pickups.append({"card": id, "pos": pos, "age": 0.0, "ttl": float(settings.get("pickup_ttl", 22.0))})
-	world.events.append({"type": "pickup_dropped", "at": pos})
-	return true
-
-
-## A free patch of grass beside a road, away from houses, roads and other pickups.
-func _random_spot() -> Vector2:
-	var box: float = world.tuning.box_size
-	for attempt in 40:
-		var r = world.roads[rng.randi() % world.roads.size()]
-		var side := 1.0 if rng.randf() < 0.5 else -1.0
-		var base: Vector2 = r.p_a.lerp(r.p_b, rng.randf_range(0.2, 0.8))
-		var p: Vector2 = base + Vector2(-r.dir.y, r.dir.x) * side * rng.randf_range(box + 1.5, box + 5.0)
-		var ok := true
-		for h in world.houses:
-			ok = ok and world.house_center(h).distance_to(p) > 7.0
-		for q in pickups:
-			ok = ok and q.pos.distance_to(p) > 9.0
-		for other in world.roads:
-			ok = ok and World._dist_to_segment(p, other.p_a, other.p_b) > box / 2.0 + 2.5
-		for n in world.intersections:
-			ok = ok and n.pos.distance_to(p) > n.half * 2.0 + 3.0
-		if ok:
-			return p
-	return Vector2.INF
-
-
-## Pick up the pickup nearest to `p`. A card that needs a target pauses the game
-## until the player chooses where it goes; the rest apply at once.
-func collect_near(p: Vector2) -> bool:
-	if state != State.PLAYING:
-		return false
-	var best := -1
-	var best_d: float = float(settings.get("pickup_radius", 9.0))
-	for i in pickups.size():
-		var d: float = pickups[i].pos.distance_to(p)
-		if d <= best_d:
-			best = i
-			best_d = d
-	if best < 0:
-		return false
-	var id: String = pickups[best].card
-	var def := card_def(id)
-	pickups.remove_at(best)
-	world.stats.pickups += 1
-	if not _usable(def):
-		given[id] -= 1 # nowhere to use it any more: back into the supply
+	if def.target == "none":
+		world.apply_card(offer.card, 0)
+		given[offer.card] = given.get(offer.card, 0) + 1
+		if offer.curse != "":
+			world.apply_curse(offer.curse)
+		world.stats.cards_played += 1
+		draft_offers = []
+		draft_is_bargain = false
+		_active_pickup = {}
+		pending_offer = {}
+		placing = ""
+		world.spawning_enabled = true
+		state = State.PLAYING
 		return true
-	if def.target == "spot":
-		world.build_random_house()
-		world.stats.cards_played += 1
-	elif def.target == "none":
-		world.apply_card(id, 0)
-		world.stats.cards_played += 1
-	else:
-		placing = id
-		state = State.PLACING
+	pending_offer = offer
+	placing = offer.card
+	state = State.PLACING
 	return true
+
+
+## Back out of placement to pick a different card from the draft.
+func cancel_placing() -> void:
+	if state != State.PLACING:
+		return
+	pending_offer = {}
+	placing = ""
+	state = State.DRAFTING
 
 
 func _finish_placing() -> void:
+	given[placing] = given.get(placing, 0) + 1
+	var curse_id: String = pending_offer.get("curse", "")
+	if curse_id != "":
+		world.apply_curse(curse_id)
 	placing = ""
-	state = State.PLAYING
+	pending_offer = {}
+	_active_pickup = {}
+	draft_offers = []
+	draft_is_bargain = false
 	world.stats.cards_played += 1
+	world.spawning_enabled = true
+	state = State.PLAYING
 
 
-## Put the house being built at `p`. False if there is no room there.
 func place_at(p: Vector2) -> bool:
 	if state != State.PLACING or card_def(placing).get("target", "") != "spot" or not world.build_house(p):
 		return false
@@ -188,7 +403,6 @@ func place_at(p: Vector2) -> bool:
 	return true
 
 
-## Apply the pending card to an intersection, road or house.
 func place_target(target: int) -> bool:
 	if state != State.PLACING or not world.apply_card(placing, target):
 		return false
@@ -196,7 +410,6 @@ func place_target(target: int) -> bool:
 	return true
 
 
-## Build the pending road: one of `world.road_candidates()`.
 func place_link(candidate: Dictionary) -> bool:
 	if state != State.PLACING or card_def(placing).get("target", "") != "link" or not world.build_candidate(candidate):
 		return false
@@ -204,7 +417,6 @@ func place_link(candidate: Dictionary) -> bool:
 	return true
 
 
-## Every target id the card could be dropped on right now.
 func valid_targets(card_id: String) -> Array:
 	var def := card_def(card_id)
 	if def.is_empty():
@@ -220,3 +432,19 @@ func valid_targets(card_id: String) -> Array:
 		"none":
 			ids = [0]
 	return ids.filter(func(t): return world.can_apply(card_id, t))
+
+
+## Progress 0..1 toward the next wave expansion/pickup.
+func wave_progress() -> float:
+	var prev_target := 0
+	if wave > 1:
+		var t := BASE_WAVE_TARGET
+		for w in range(2, wave):
+			t += BASE_WAVE_TARGET + w * 5
+		prev_target = t
+	var span := maxf(float(wave_target - prev_target), 1.0)
+	return clampf(float(world.stats.completed - prev_target) / span, 0.0, 1.0)
+
+
+func cars_to_next_wave() -> int:
+	return maxi(wave_target - int(world.stats.completed), 0)

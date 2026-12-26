@@ -1,0 +1,60 @@
+{
+ "curses": [
+  {
+   "id": "grand_opening",
+   "name": "Grand Opening",
+   "desc": "House becomes busy Hub",
+   "color": "e06d38",
+   "weight": 3
+  },
+  {
+   "id": "crossed_wires",
+   "name": "Crossed Wires",
+   "desc": "2 lights flip together",
+   "color": "d94343",
+   "weight": 3
+  },
+  {
+   "id": "vip_convoy",
+   "name": "VIP Rush",
+   "desc": "4-car gold burst · +bonus",
+   "color": "c99b1e",
+   "weight": 3
+  },
+  {
+   "id": "freight_corridor",
+   "name": "Heavy Freight",
+   "desc": "Long, slow rigs on 1 edge",
+   "color": "b55b2a",
+   "weight": 3
+  },
+  {
+   "id": "scenic_detour",
+   "name": "Turn Rush",
+   "desc": "More left & right turns",
+   "color": "8a5bc9",
+   "weight": 2
+  },
+  {
+   "id": "historic_square",
+   "name": "Historic Plaza",
+   "desc": "No upgrades here · 2× pts",
+   "color": "b0653e",
+   "weight": 2
+  },
+  {
+   "id": "shift_change",
+   "name": "Rush Burst",
+   "desc": "Houses burst 3 cars",
+   "color": "d9603b",
+   "weight": 3
+  },
+  {
+   "id": "city_detour",
+   "name": "Forced One-Way",
+   "desc": "1 street forced one-way",
+   "color": "607080",
+   "weight": 2
+  }
+ ]
+}

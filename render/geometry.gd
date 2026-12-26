@@ -9,12 +9,12 @@ const Car = preload("res://sim/car.gd")
 static func front_pose(car) -> Dictionary:
 	if car.place == Car.Place.BOX:
 		return car.movement.pose(car.s)
-	return {"pos": car.lane.point_at(car.s), "heading": car.lane.heading}
+	return car.lane.pose_at(car.s)
 
 
 ## {pos, heading} of the car's body centre. Sim `s` is the front bumper, so the
 ## body sits half a car length behind it; a car at a stop line stays behind it.
-static func car_pose(car, tuning) -> Dictionary:
+static func car_pose(car, _tuning) -> Dictionary:
 	var pose := front_pose(car)
 	pose.pos = pose.pos - pose.heading * car.length / 2.0
 	return pose
@@ -23,4 +23,5 @@ static func car_pose(car, tuning) -> Dictionary:
 ## Centre of a house, beside the road on the right of its departure lane.
 static func house_center(house, tuning) -> Vector2:
 	var lane = house.lane
-	return lane.point_at(house.lane_s) + Geo.right_of(lane.heading) * tuning.house_offset()
+	var pose: Dictionary = lane.pose_at(house.lane_s)
+	return pose.pos + Geo.right_of(pose.heading) * tuning.house_offset()

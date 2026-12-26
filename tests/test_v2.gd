@@ -1,0 +1,415 @@
+extends RefCounted
+## Traffix v2 test suite: blinkers, combo/mastery scoring, dynamic clearance,
+## active-assist card pool, curved lanes, organic CityExpander (max 4 nodes),
+## on-map pickups, delivery-driven building upgrades, curses, and Bargain Drafts.
+
+const Tuning = preload("res://sim/tuning.gd")
+const World = preload("res://sim/world.gd")
+const Run = preload("res://sim/run.gd")
+const CityExpander = preload("res://sim/city_expander.gd")
+const MapBuilder = preload("res://sim/map_builder.gd")
+const TrafficLight = preload("res://sim/traffic_light.gd")
+
+const N := 0
+const E := 1
+const S := 2
+const W := 3
+const CROSS := "res://data/maps/cross.json"
+const TOWN := "res://data/maps/town.json"
+
+var a
+
+
+func _world(overrides: Dictionary = {}, map = null, seed_value := 11):
+	var m = map if map != null else MapBuilder.load_file(CROSS)
+	var w = World.new(Tuning.from_dict(overrides), seed_value, m)
+	w.spawning_enabled = false
+	return w
+
+
+func _put(w, node_idx: int, from_arm: int, to_arm: int, s := 0.0):
+	var in_l = w.intersections[node_idx].arms[from_arm].in_lane
+	var out_l = w.intersections[node_idx].arms[to_arm].out_lane
+	var c = w.new_car([in_l, out_l])
+	c.s = s
+	in_l.insert_car(c)
+	return c
+
+
+func _run(w, seconds: float) -> void:
+	for i in int(seconds / World.STEP):
+		w.tick(World.STEP)
+
+
+# --- Blinkers & turn intent ---------------------------------------------------
+
+func test_car_turn_intent_left_straight_right() -> void:
+	var w = _world()
+	var n = w.intersections[0]
+	var straight = _put(w, 0, S, N, n.arms[S].in_lane.length - 5.0)
+	var left = _put(w, 0, S, W, n.arms[S].in_lane.length - 6.0)
+	var right = _put(w, 0, S, E, n.arms[S].in_lane.length - 7.0)
+	a.eq(straight.turn_intent(), 0, "straight turn intent is 0")
+	a.eq(left.turn_intent(), -1, "left turn intent is -1")
+	a.eq(right.turn_intent(), 1, "right turn intent is +1")
+
+
+func test_turn_intent_hidden_far_from_intersection() -> void:
+	var w = _world()
+	var far_car = _put(w, 0, S, E, 0.0)
+	a.is_true(far_car.lane.length - far_car.s > 18.0)
+	a.eq(far_car.turn_intent(), 0, "blinker off when far from junction")
+
+
+# --- Combo & mastery scoring --------------------------------------------------
+
+func test_flow_pass_builds_combo_and_explosion_resets() -> void:
+	var w = _world({"red_light_limit": 2.0})
+	_put(w, 0, N, S, w.intersections[0].arms[N].in_lane.length - 2.0)
+	_run(w, 7.0)
+	a.is_true(w.combo >= 2, "zero-stop car bumps combo")
+	a.is_true(w.best_combo >= 2)
+	# Force an explosion on a red arm
+	w.tap_light(0)
+	_run(w, 0.5)
+	_put(w, 0, N, S, w.intersections[0].arms[N].in_lane.length)
+	_run(w, 2.5)
+	a.eq(w.combo, 1, "explosion resets combo to 1")
+
+
+func test_close_call_awards_bonus_points() -> void:
+	var w = _world({"red_light_limit": 8.0})
+	w.tap_light(0) # N/S red
+	_run(w, 0.5)
+	var c = _put(w, 0, N, S, w.intersections[0].arms[N].in_lane.length)
+	_run(w, 6.2) # > 70% of 8.0s
+	a.is_true(c.wait_time > 5.6)
+	w.tap_light(0) # flip back green -> clutch save!
+	_run(w, 1.0)
+	a.is_true(w.stats.close_calls >= 1, "close call recorded")
+	a.is_true(w.bonus_points > 0, "clutch save awards bonus points")
+
+
+func test_light_tap_emits_event() -> void:
+	var w = _world()
+	w.tap_light(0)
+	var found := w.drain_events().any(func(e): return e.type == "light_tapped" and e.node == 0)
+	a.is_true(found, "light_tapped event emitted")
+
+
+# --- Dynamic all-red clearance ------------------------------------------------
+
+func test_light_holds_red_until_box_clears() -> void:
+	var w = _world({"red_light_limit": 1000.0, "clearance_time": 0.1, "car_speed": 2.0})
+	var n = w.intersections[0]
+	var c = _put(w, 0, N, S, n.arms[N].in_lane.length)
+	c.speed = 2.0
+	c.pace = 2.0
+	w.tick(World.STEP)
+	a.eq(n.box_cars.size(), 1, "car inside box")
+	w.tap_light(0)
+	a.eq(n.light.state, TrafficLight.State.CLEARING)
+	_run(w, 0.4) # longer than clearance_time, but slow car is still inside box
+	a.is_true(not n.box_cars.is_empty(), "slow car still clearing")
+	a.eq(n.light.state, TrafficLight.State.CLEARING, "light holds red while box occupied")
+	# Wait until box clears
+	for i in 600:
+		w.tick(World.STEP)
+		if n.box_cars.is_empty():
+			break
+	a.is_true(n.box_cars.is_empty())
+	w.tick(World.STEP) # next tick observes empty box and completes transition to GREEN
+	a.eq(n.light.state, TrafficLight.State.GREEN, "light flips green once box is empty")
+	a.is_true(n.light.is_green(E), "cross axis is now green")
+
+
+# --- Active-assist upgrade pool -----------------------------------------------
+
+func test_active_assist_cards_only() -> void:
+	var r = Run.new(Tuning.load_default(), 3)
+	var ids: Array = r.cards.map(func(c): return str(c.id))
+	for banned in ["overpass", "roundabout", "stop_sign"]:
+		a.is_true(not ids.has(banned), "%s removed from active pool" % banned)
+	for kept in ["fast_road", "fast_intersection", "patience", "right_on_red", "green_wave", "siren_override"]:
+		a.is_true(ids.has(kept), "%s present in active pool" % kept)
+	for c in r.cards:
+		a.is_true(str(c.desc).split(" ", false).size() <= 6, "card %s desc concise: %s" % [c.id, c.desc])
+	for cu in r.curses:
+		a.is_true(str(cu.desc).split(" ", false).size() <= 7, "curse %s desc concise: %s" % [cu.id, cu.desc])
+
+
+# --- Curved roads & organic city expansion ------------------------------------
+
+func test_curved_lanes_and_organic_expansion() -> void:
+	for seed_val in 10:
+		var m := CityExpander.initial_map(seed_val)
+		var w = World.new(Tuning.load_default(), seed_val, m)
+		a.eq(w.intersections.size(), 1, "starts with 1 intersection")
+		a.eq(w.houses.size(), 4, "starts with 4 houses")
+		a.is_true(w.roads.any(func(r): return r.get("is_curved", false)), "starter seed %d has curved road" % seed_val)
+		var net0 := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
+		a.eq(MapBuilder.validate(net0), [], "starter seed %d validates" % seed_val)
+		# Verify curved lane pose & closest_s continuity
+		for r in w.roads:
+			if r.get("is_curved", false):
+				var lane = r.lane_ab
+				var p_start: Vector2 = lane.pose_at(0.0).pos
+				var p_mid: Vector2 = lane.pose_at(lane.length * 0.5).pos
+				var p_end: Vector2 = lane.pose_at(lane.length).pos
+				a.near(lane.closest_s(p_start).s, 0.0, 0.5, "closest_s at start")
+				a.near(lane.closest_s(p_mid).s, lane.length * 0.5, 0.8, "closest_s at midpoint")
+				a.near(lane.closest_s(p_end).s, lane.length, 0.5, "closest_s at end")
+				a.is_true(w._dist_to_segment(p_mid, p_start, p_end) > 0.4, "curved lane visibly bows away from chord")
+		# Expand up to MAX_NODES = 4
+		var rng := RandomNumberGenerator.new()
+		rng.seed = seed_val + 100
+		for step in 5:
+			if not CityExpander.can_expand(w):
+				break
+			var res := CityExpander.expand(w, rng)
+			a.is_true(res.ok, "expand succeeds seed %d step %d" % [seed_val, step])
+		a.is_true(w.intersections.size() <= 4, "capped at 4 intersections")
+		a.is_true(w.intersections.size() >= 3, "town grew organically seed %d" % seed_val)
+		var net_end := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
+		a.eq(MapBuilder.validate(net_end), [], "expanded seed %d validates" % seed_val)
+		for h in w.houses:
+			var info: Dictionary = w._routes_from(h.lane)
+			a.is_true(w._exits.any(func(ex): return info.dist.has(ex.id)), "house %d reaches exit" % h.id)
+			var hc: Vector2 = w.house_center(h)
+			for r in w.roads:
+				a.is_true(w._dist_to_road(hc, r) > w.tuning.box_size * 0.5 + 1.0, "house %d clear of road %d" % [h.id, r.index])
+
+
+# --- Delivery-driven building upgrades ----------------------------------------
+
+func test_deliveries_upgrade_house_levels() -> void:
+	var w = _world({"deliveries_per_upgrade": 2, "dwell_time": 0.1})
+	var h = w.houses[0]
+	a.eq(h.level, 1)
+	a.is_true(not h.is_hub)
+	var before_pts: int = w.bonus_points
+	for k in 2:
+		var t = w.new_car([h.home_lane], null, h)
+		t.delivery = true
+		w._begin_dwell(t)
+	a.eq(h.level, 2, "2 deliveries upgrade house to Lv2")
+	a.is_true(not h.is_hub)
+	a.is_true(w.bonus_points > before_pts, "upgrade awards bonus points")
+	for k in 2:
+		var t = w.new_car([h.home_lane], null, h)
+		t.delivery = true
+		w._begin_dwell(t)
+	a.eq(h.level, 3, "4 deliveries upgrade house to Lv3 Hub")
+	a.is_true(h.is_hub, "Lv3 house becomes Town Hub")
+
+
+# --- Rule-bending upgrades ----------------------------------------------------
+
+func test_green_wave_cascades_flip_with_delay() -> void:
+	var w = _world({"green_wave_delay": 0.5}, MapBuilder.load_file(TOWN))
+	var road_idx := 0
+	a.is_true(w.apply_card("green_wave", road_idx))
+	var r = w.roads[road_idx]
+	var b_id: int = r.b.id
+	var b_before: int = w.intersections[b_id].light.target
+	w.tap_light(r.a.id)
+	a.eq(w.intersections[b_id].light.target, b_before, "paired junction waits for delay")
+	_run(w, 0.7)
+	a.is_true(w.intersections[b_id].light.target != b_before, "paired junction flipped after delay")
+
+
+func test_loading_bay_lets_followers_pass_dwelling_truck() -> void:
+	var w = _world({"dwell_time": 10.0}, MapBuilder.load_file(TOWN))
+	var h = w.houses[0]
+	var lane = h.home_lane
+	var r_idx := -1
+	for r in w.roads:
+		if r.lane_ab == lane or r.lane_ba == lane:
+			r_idx = r.index
+			break
+	a.is_true(r_idx >= 0)
+	a.is_true(w.apply_card("loading_bay", r_idx))
+	var truck = w.new_car([lane], null, h)
+	truck.delivery = true
+	truck.s = h.home_s
+	truck.dwell = 5.0
+	lane.insert_car(truck)
+	var car = w.new_car([lane], null, null)
+	car.s = maxf(0.0, h.home_s - 6.0)
+	lane.insert_car(car)
+	_run(w, 1.5)
+	a.is_true(car.s > truck.s or car.done, "follower smoothly passed dwelling truck in loading bay")
+
+
+func test_siren_override_flips_light_for_ambulance() -> void:
+	var w = _world()
+	a.is_true(w.apply_card("siren_override", 0))
+	w.tap_light(0) # N/S red
+	_run(w, 0.5)
+	var n = w.intersections[0]
+	a.is_true(not n.light.is_green(N))
+	var amb = _put(w, 0, N, S, n.arms[N].in_lane.length - 8.0)
+	amb.urgent = true
+	amb.deadline = 20.0
+	amb.deadline_max = 20.0
+	_run(w, 0.6)
+	a.is_true(n.light.is_green(N), "siren override turned light green for ambulance")
+
+
+# --- Curses -------------------------------------------------------------------
+
+func test_crossed_wires_flips_both_simultaneously() -> void:
+	var w = _world({}, MapBuilder.load_file(TOWN))
+	a.is_true(w.apply_curse("crossed_wires"))
+	a.eq(w.crossed_wire_links.size(), 1)
+	var link: Dictionary = w.crossed_wire_links[0]
+	var b_before: int = w.intersections[link.b].light.target
+	w.tap_light(link.a)
+	a.is_true(w.intersections[link.b].light.target != b_before, "crossed wires flipped paired junction immediately")
+
+
+func test_historic_square_blocks_all_upgrades() -> void:
+	var w = _world()
+	a.is_true(w.apply_curse("historic_square"))
+	var n = w.intersections[0]
+	a.is_true(n.historic)
+	for eff in ["right_on_red", "siren_override", "fast_intersection", "patience", "roundabout", "stop_sign"]:
+		a.is_true(not w.can_apply(eff, 0), "historic plaza blocks %s" % eff)
+
+
+func test_grand_opening_and_freight_and_convoy_curses() -> void:
+	var w = _world({"red_light_limit": 1000.0}, MapBuilder.load_file(TOWN))
+	w.flow = true
+	a.is_true(w.apply_curse("grand_opening"))
+	a.is_true(w.houses.any(func(h): return h.is_hub and h.level == 3), "grand opening creates a Lv3 town hub")
+	a.is_true(w.apply_curse("freight_corridor"))
+	a.is_true(w._entries.any(func(l): return l.freight_corridor), "freight corridor marks an entry lane")
+	a.is_true(w.apply_curse("vip_convoy"))
+	w._spawn_convoy()
+	_run(w, 2.5)
+	a.is_true(w.pending_count() > 0 or w.all_cars().any(func(c): return c.convoy_id > 0), "convoy spawned")
+	a.is_true(w.apply_curse("shift_change"))
+	a.is_true(w.surge_enabled, "shift change enabled")
+
+
+# --- Pickups, slower expansion & Bargain Draft state machine ------------------
+
+func test_pickups_spawn_on_wave_and_trigger_draft_on_tap() -> void:
+	var r = Run.new(Tuning.load_default(), 7)
+	a.eq(r.state, Run.State.PLAYING)
+	a.eq(r.wave, 1)
+	a.is_true(r.pickups.is_empty())
+	# Complete wave 1 -> wave 2 expands town AND drops 1 pickup (no forced draft!)
+	r.world.stats.completed = r.wave_target
+	r.advance(0.1)
+	a.eq(r.state, Run.State.EXPANDING)
+	a.eq(r.pickups.size(), 1, "wave completion dropped a pickup")
+	a.eq(r.pickups[0].bargain, false, "wave 2 pickup is pure upgrade")
+	r.advance(2.0)
+	a.eq(r.state, Run.State.PLAYING, "resumes play after expansion without interrupting")
+	# Pickups persist without expiring
+	r.advance(10.0)
+	a.eq(r.pickups.size(), 1, "pickup persists until tapped")
+	# Tap pickup -> opens DRAFTING
+	var ppos: Vector2 = r.pickups[0].pos
+	a.is_true(r.tap_pickup(ppos))
+	a.eq(r.state, Run.State.DRAFTING)
+	a.eq(r.pickups.size(), 0)
+	a.is_true(r.can_dismiss_draft())
+	# Cancel draft via LATER -> returns pickup to map
+	r.dismiss_draft()
+	a.eq(r.state, Run.State.PLAYING)
+	a.eq(r.pickups.size(), 1)
+	# Re-open, choose card, cancel_placing, place
+	a.is_true(r.tap_pickup(r.pickups[0].pos))
+	a.is_true(r.choose_draft(0))
+	if r.state == Run.State.PLACING:
+		r.cancel_placing()
+		a.eq(r.state, Run.State.DRAFTING)
+		r.choose_draft(0)
+		var def: Dictionary = r.card_def(r.placing)
+		if def.target == "link":
+			var cands: Array = r.world.road_candidates()
+			if not cands.is_empty():
+				r.place_link(cands[0])
+		else:
+			var tgts: Array = r.valid_targets(r.placing)
+			if not tgts.is_empty():
+				r.place_target(tgts[0])
+	a.eq(r.state, Run.State.PLAYING)
+	# Wave 2 complete -> wave 3 (odd wave: NO expansion, drops Bargain pickup!)
+	var nodes_before: int = r.world.intersections.size()
+	r.world.stats.completed = r.wave_target
+	r.advance(0.1)
+	a.eq(r.wave, 3)
+	a.eq(r.world.intersections.size(), nodes_before, "odd wave 3 does not expand")
+	a.eq(r.pickups.size(), 1)
+	a.is_true(r.pickups[0].bargain, "wave 3 pickup is a Bargain Draft")
+	a.is_true(r.tap_pickup(r.pickups[0].pos))
+	a.is_true(r.draft_offers.any(func(o): return o.curse != ""), "wave 3 Bargain Draft pairs curses with upgrades")
+	# Cap at max_pickups = 2
+	r.dismiss_draft()
+	a.is_true(r._spawn_pickup(true))
+	a.eq(r.pickups.size(), 2)
+	a.is_true(not r._spawn_pickup(true), "respects max_pickups cap of 2")
+
+
+func test_slower_expansion_caps_at_4_nodes() -> void:
+	var r = Run.new(Tuning.load_default(), 15)
+	var growth_waves: Array = []
+	for w in 8:
+		var nodes_before: int = r.world.intersections.size()
+		r.world.stats.completed = r.wave_target
+		r.advance(0.1)
+		if r.world.intersections.size() > nodes_before:
+			growth_waves.append(r.wave)
+		if r.state == Run.State.EXPANDING:
+			r.advance(2.0)
+	a.eq(growth_waves, [2, 4, 6], "expands only on waves 2, 4, 6")
+	a.eq(r.world.intersections.size(), 4, "capped at 4 intersections")
+
+
+func test_one_way_connectivity_guard() -> void:
+	var w = _world({}, MapBuilder.load_file(TOWN))
+	w.houses.clear()
+	var found := false
+	for r in w.roads:
+		if w.can_apply("one_way", r.index):
+			a.is_true(w.apply_card("one_way", r.index))
+			a.is_true(r.lane_ba.one_way_closed, "opposing lane closed")
+			found = true
+			break
+	a.is_true(found, "found a safe internal road for one-way")
+	for e in w._entries:
+		if not e.one_way_closed:
+			a.is_true(not w._reachable_exits(e).is_empty(), "entry still reaches an exit")
+
+
+func test_multi_wave_soak_run() -> void:
+	var r = Run.new(Tuning.from_dict({"red_light_limit": 1000.0, "max_backlog": 100, "flow_start_interval": 0.9, "flow_min_interval": 0.9}), 19)
+	for step in 1800: # 180 simulated seconds at 0.1s
+		if r.state == Run.State.PLAYING and not r.pickups.is_empty() and step % 120 == 0:
+			r.tap_pickup(r.pickups[0].pos)
+		if r.state == Run.State.DRAFTING:
+			if r.choose_draft(0) and r.state == Run.State.PLACING:
+				var def: Dictionary = r.card_def(r.placing)
+				if def.target == "link":
+					var cands: Array = r.world.road_candidates()
+					if not cands.is_empty():
+						r.place_link(cands[0])
+					else:
+						r.cancel_placing()
+				else:
+					var tgts: Array = r.valid_targets(r.placing)
+					if not tgts.is_empty():
+						r.place_target(tgts[0])
+					else:
+						r.cancel_placing()
+		if step % 35 == 0 and r.state == Run.State.PLAYING:
+			for n in r.world.intersections:
+				if n.is_tappable():
+					r.world.tap_light(n.id)
+		r.advance(0.1)
+	a.is_true(r.wave >= 2, "progressed across waves during soak")
+	a.is_true(r.world.intersections.size() >= 2 and r.world.intersections.size() <= 4, "town expanded within cap during soak")
+	a.is_true(r.world.stats.completed >= 18, "cars completed cleanly")

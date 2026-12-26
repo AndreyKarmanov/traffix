@@ -1,8 +1,4 @@
 {
- "max_pickups": 3,
- "pickup_ttl": 22.0,
- "first_drop": 4,
- "drop_gap_min": 5,
- "drop_gap_max": 9,
- "pickup_radius": 9.0
+ "max_pickups": 2,
+ "pickup_radius": 8.5
 }

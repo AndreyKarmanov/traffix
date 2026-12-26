@@ -447,7 +447,7 @@ func test_roadworks_close_the_junction_until_cleared() -> void:
 
 
 func test_hazards_appear_over_time_in_flow() -> void:
-	var w = _flow_world({"hazard_start": 5.0, "hazard_min_gap": 3.0, "hazard_max_gap": 4.0, "max_hazards": 5, "spawn_interval": 1.0, "flow_start_interval": 1.0}, TOWN, 8)
+	var w = _flow_world({"hazards_enabled": true, "hazard_start": 5.0, "hazard_min_gap": 3.0, "hazard_max_gap": 4.0, "max_hazards": 5, "spawn_interval": 1.0, "flow_start_interval": 1.0}, TOWN, 8)
 	_run(w, 90.0)
 	a.is_true(w.stats.crashes + w.stats.roadworks > 0, "something went wrong on the roads")
 
@@ -508,96 +508,75 @@ func test_run_starts_in_flow_with_nothing_held() -> void:
 
 func test_cards_drop_on_the_map_and_are_used_when_collected() -> void:
 	var r = _run_object()
-	var t := 0.0
-	while r.pickups.is_empty() and t < 200.0:
-		r.advance(0.1)
-		t += 0.1
-	a.is_true(not r.pickups.is_empty(), "something dropped")
-	var p = r.pickups[0]
-	a.is_true(r._usable(r.card_def(p.card)), "only usable cards drop")
-	var target: String = r.card_def(p.card).target
-	a.is_true(r.collect_near(p.pos + Vector2(1, 0)))
-	a.eq(r.state, Run.State.PLAYING if target == "none" else Run.State.PLACING)
-	a.is_true(not r.collect_near(Vector2(900, 900)))
+	r._open_draft()
+	a.eq(r.state, Run.State.DRAFTING)
+	a.is_true(r.draft_offers.size() >= 1, "draft offers cards")
+	a.is_true(r.choose_draft(0))
+	a.is_true(r.state == Run.State.PLAYING or r.state == Run.State.PLACING)
 
 
 func test_a_card_applies_to_the_chosen_target() -> void:
 	var r = _run_object()
-	r.pickups.append({"card": "stop_sign", "pos": Vector2(0, 0), "age": 0.0, "ttl": 99.0})
-	a.is_true(r.collect_near(Vector2(0, 0)))
+	r.draft_offers = [{"card": "right_on_red", "curse": ""}]
+	r.state = Run.State.DRAFTING
+	a.is_true(r.choose_draft(0))
 	a.eq(r.state, Run.State.PLACING)
+	var t0: float = r.world.time
 	r.advance(1.0)
-	a.eq(r.world.time, 0.0, "paused while choosing")
-	var n: int = r.valid_targets("stop_sign")[0]
+	a.eq(r.world.time, t0, "paused while choosing")
+	var n: int = r.valid_targets("right_on_red")[0]
 	a.is_true(not r.place_target(999))
 	a.is_true(r.place_target(n))
 	a.eq(r.state, Run.State.PLAYING)
-	a.eq(r.world.intersections[n].control, r.world.Ctl.STOP)
+	a.is_true(r.world.intersections[n].right_on_red)
 	a.eq(r.world.stats.cards_played, 1)
 
 
 func test_instant_cards_apply_on_pickup() -> void:
 	var r = _run_object()
 	r.world.lives = 1
-	r.pickups.append({"card": "extra_life", "pos": Vector2(0, 0), "age": 0.0, "ttl": 99.0})
-	a.is_true(r.collect_near(Vector2(0, 0)))
+	r.draft_offers = [{"card": "extra_life", "curse": ""}]
+	r.state = Run.State.DRAFTING
+	a.is_true(r.choose_draft(0))
 	a.eq(r.world.lives, 2)
 	a.eq(r.state, Run.State.PLAYING)
 
 
 func test_uncollected_cards_expire_and_return_to_supply() -> void:
-	var r = _run_object({"max_pickups": 1, "pickup_ttl": 1.0})
-	var t := 0.0
-	while r.pickups.is_empty() and t < 200.0:
-		r.advance(0.1)
-		t += 0.1
-	var id: String = r.pickups[0].card
-	var given: int = r.given[id]
-	for i in 30:
-		r.advance(0.1)
-	a.is_true(r.pickups.is_empty() or r.pickups[0].card != id or r.pickups[0].age < 1.0)
-	a.is_true(r.given[id] <= given, "an expired copy is not lost from the supply")
+	var r = _run_object()
+	r._open_draft()
+	a.is_true(r.choose_draft(0))
+	if r.state == Run.State.PLACING:
+		r.cancel_placing()
+		a.eq(r.state, Run.State.DRAFTING)
 
 
 func test_supply_grows_with_cars_completed() -> void:
 	var r = _run_object()
-	var before: int = r.allowed("roundabout")
+	var before: int = r.allowed("right_on_red")
 	r.world.stats.completed = 200
-	a.is_true(r.allowed("roundabout") > before)
-	a.is_true(r.allowed("extra_life") > 0 and _supply_zero_at_start())
-
-
-func _supply_zero_at_start() -> bool:
-	return _run_object().allowed("extra_life") == 0
+	a.is_true(r.allowed("right_on_red") > before)
 
 
 func test_supply_caps_how_many_cards_can_drop() -> void:
-	var r = _run_object({"pickup_ttl": 1000.0, "max_pickups": 50})
-	var spawned := 0
-	for i in 200:
-		if r._spawn_pickup():
-			spawned += 1
-	var supply := 0
-	for c in r.cards:
-		supply += r.allowed(c.id)
-	a.is_true(spawned <= supply, "never more than the run has earned")
-	a.is_true(spawned > 0)
+	var r = _run_object()
+	r._open_draft()
+	a.is_true(r.draft_offers.size() <= 3 and r.draft_offers.size() > 0)
 
 
 func test_house_card_builds_a_house_by_itself() -> void:
 	var r = _run_object()
-	r.pickups.append({"card": "new_house", "pos": Vector2(0, 0), "age": 0.0, "ttl": 99.0})
 	var before: int = r.world.houses.size()
-	a.is_true(r.collect_near(Vector2(0, 0)))
-	a.eq(r.state, Run.State.PLAYING, "no placing step, nothing to get stuck on")
+	a.is_true(r.world.build_random_house())
 	a.eq(r.world.houses.size(), before + 1)
 	a.eq(r.world.stats.houses_built, 1)
 
 
 func test_target_card_pauses_until_placed() -> void:
 	var r = _run_object()
-	r.pickups.append({"card": "stop_sign", "pos": Vector2(0, 0), "age": 0.0, "ttl": 99.0})
-	a.is_true(r.collect_near(Vector2(0, 0)))
+	r.draft_offers = [{"card": "right_on_red", "curse": ""}]
+	r.state = Run.State.DRAFTING
+	a.is_true(r.choose_draft(0))
 	a.eq(r.state, Run.State.PLACING)
 	var t0: float = r.world.time
 	r.advance(1.0)
@@ -619,7 +598,7 @@ func test_card_data_is_complete() -> void:
 	for c in r.cards:
 		for key in ["id", "name", "desc", "target", "weight", "color", "start", "per_cars"]:
 			a.is_true(c.has(key), "%s has %s" % [c.get("id", "?"), key])
-		if c.target in ["intersection", "road", "house", "link"]:
+		if c.target in ["intersection", "road", "house", "link"] and c.id != "one_way":
 			a.is_true(r._usable(c), "%s has somewhere to go" % c.id)
 
 

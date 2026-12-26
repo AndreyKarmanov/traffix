@@ -3,6 +3,8 @@ extends RefCounted
 ## The route is the list of lanes it will drive; the trip starts at an outside
 ## entry or a house and ends at an outside exit or a house.
 
+const Geo = preload("res://sim/geo.gd")
+
 enum Place { LANE, BOX }
 
 var id := 0
@@ -25,6 +27,14 @@ var dest_house = null # House or null (= outside edge)
 var wait_time := 0.0 # continuous time spent stopped
 var stopped := false
 var pace := 0.0 # current speed; builds up towards `speed` after a stop
+var prev_pace := 0.0 # previous tick speed for squash/stretch telemetry
+var braking := false # true when stopped or decelerating noticeably
+var spawn_age := 0.0 # seconds since placed on map (for driveway pull-out animation)
+var prev_pos := Vector2.ZERO # previous tick body centre for 120Hz interpolation
+var prev_heading := Vector2.RIGHT
+var cur_pos := Vector2.ZERO # current tick body centre for 120Hz interpolation
+var cur_heading := Vector2.RIGHT
+var has_pose := false
 
 var type_id := "car"
 var speed := 6.0 # own cruising speed
@@ -41,6 +51,8 @@ var deadline := 0.0 # seconds an ambulance has left
 var deadline_max := 1.0
 var crashed := false
 var crash_hp := 0 # taps left to clear a crash
+var convoy_id := 0 # non-zero for VIP motorcade cars
+var honk_cooldown := 0.0 # countdown before emitting next impatience honk
 
 
 func next_lane():
@@ -49,3 +61,30 @@ func next_lane():
 
 func is_on_last_lane() -> bool:
 	return route_idx == route.size() - 1
+
+
+## Upcoming or current turn direction: -1 left, 0 straight, +1 right.
+func turn_intent() -> int:
+	if place == Place.BOX:
+		if node == null or from_arm < 0 or to_arm < 0 or from_arm >= node.arms.size() or to_arm >= node.arms.size():
+			return 0
+		return _arm_turn(node, from_arm, to_arm)
+	if is_on_last_lane() or lane == null or lane.to_node == null:
+		return 0
+	if lane.length - s > 18.0:
+		return 0
+	var nxt = next_lane()
+	if nxt == null or nxt.from_arm < 0 or lane.to_arm < 0:
+		return 0
+	return _arm_turn(lane.to_node, lane.to_arm, nxt.from_arm)
+
+
+static func _arm_turn(n, f_arm: int, t_arm: int) -> int:
+	var h0: Vector2 = -n.arms[f_arm].dir
+	var h1: Vector2 = n.arms[t_arm].dir
+	var side: float = h1.dot(Geo.right_of(h0))
+	if side > 0.35:
+		return 1
+	if side < -0.35:
+		return -1
+	return 0

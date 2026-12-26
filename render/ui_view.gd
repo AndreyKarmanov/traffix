@@ -1,15 +1,27 @@
 extends Node2D
-## Header, drop pickups, placement prompts and the game-over screen. Reads the run and tells it what the player tapped.
+## Traffix v2 mobile-first UI:
+## Live title screen, safe-area inset HUD with combo pill & wave progress,
+## thumb-friendly 1-of-3 Bargain Draft overlay, tap-or-drag placement with Back button,
+## Pause/Settings menu, upgraded Game Over screen, and true multi-touch input.
 
 const Run = preload("res://sim/run.gd")
 
-const HEADER_H := 64.0
-const BAR_H := 70.0
+const HEADER_H := 72.0
+const BAR_H := 42.0
+const INK := Color("2f3540")
+const CREAM := Color("faf7f0")
+const GOLD := Color("e8a838")
+const CORAL := Color("e05a4f")
+const MINT := Color("34b87a")
 
 var run
 var view
 var main
-var _font: Font
+var sfx
+var _font_bold: Font
+var _font_med: Font
+var _safe_top := 0.0
+var _safe_bottom := 0.0
 var _hover := -1
 var _targets: Array = []
 var _links: Array = []
@@ -20,24 +32,47 @@ var _score_shown := 0
 var _bump := 0.0
 var _best := 0
 var _new_best := false
-var _prev_state := Run.State.PLAYING
+var _prev_state := Run.State.TITLE
+var _active_touch := -1 # finger index used for placement aim
+var _draft_rects: Array = []
+var _play_btn := Rect2()
+var _pause_btn := Rect2()
+var _back_btn := Rect2()
+var _later_btn := Rect2()
+var _pause_btns: Dictionary = {}
+var _retry_btn := Rect2()
+var _toast_msg := ""
+var _toast_col := MINT
+var _toast_timer := 0.0
 
 
-func setup(p_run, p_view, p_main, best := 0) -> void:
+func show_toast(msg: String, col: Color = MINT) -> void:
+	_toast_msg = msg
+	_toast_col = col
+	_toast_timer = 2.6
+
+
+func setup(p_run, p_view, p_main, best := 0, p_sfx = null) -> void:
 	run = p_run
 	view = p_view
 	main = p_main
+	sfx = p_sfx
 	_best = best
 	_new_best = false
 	_over_clock = 0.0
 	_score_shown = 0
-	_prev_state = Run.State.PLAYING
+	_prev_state = run.state
 	_clear_placing()
 	_layout()
 
 
 func _ready() -> void:
-	_font = ThemeDB.fallback_font
+	_font_bold = load("res://assets/fonts/NotoSans-Bold.ttf")
+	_font_med = load("res://assets/fonts/NotoSans-Medium.ttf")
+	if _font_bold == null:
+		_font_bold = ThemeDB.fallback_font
+	if _font_med == null:
+		_font_med = ThemeDB.fallback_font
 	get_viewport().size_changed.connect(_layout)
 
 
@@ -49,7 +84,21 @@ func _layout() -> void:
 	if view == null:
 		return
 	var s := _size()
-	view.view_rect = Rect2(0, HEADER_H, s.x, s.y - HEADER_H - BAR_H)
+	_safe_top = 0.0
+	_safe_bottom = 0.0
+	if OS.has_feature("mobile"):
+		var win_size := Vector2(DisplayServer.window_get_size())
+		var safe := DisplayServer.get_display_safe_area()
+		if win_size.y > 0.0 and safe.size.y > 0:
+			var scale_y := s.y / win_size.y
+			_safe_top = clampf(safe.position.y * scale_y, 0.0, 64.0)
+			_safe_bottom = clampf((win_size.y - safe.end.y) * scale_y, 0.0, 48.0)
+	var top := HEADER_H + _safe_top
+	var bot := BAR_H + _safe_bottom
+	if run != null and run.state == Run.State.TITLE:
+		view.view_rect = Rect2(0, 0, s.x, s.y)
+	else:
+		view.view_rect = Rect2(0, top, s.x, maxf(100.0, s.y - top - bot))
 
 
 func _clear_placing() -> void:
@@ -57,16 +106,18 @@ func _clear_placing() -> void:
 	_targets = []
 	_links = []
 	_kind = ""
-	view.highlight = {}
-	view.build_spots = []
-	view.build_preview = {}
-	view.build_links = []
-	view.build_link_hover = -1
+	if view != null:
+		view.highlight = {}
+		view.build_spots = []
+		view.build_preview = {}
+		view.build_links = []
+		view.build_link_hover = -1
 
 
 func _process(delta: float) -> void:
 	_clock += delta
-	_bump = maxf(_bump - delta * 4.0, 0.0)
+	_bump = maxf(_bump - delta * 4.5, 0.0)
+	_toast_timer = maxf(_toast_timer - delta, 0.0)
 	if run != null:
 		var score: int = run.world.score()
 		if score != _score_shown:
@@ -80,20 +131,33 @@ func _process(delta: float) -> void:
 			_begin_placing()
 		elif run.state != Run.State.PLACING and _prev_state == Run.State.PLACING:
 			_clear_placing()
-		_prev_state = run.state
+		if run.state != _prev_state:
+			_prev_state = run.state
+			_layout()
+		if view != null:
+			view.pickups = run.pickups
+			view.show_first_tap_hint = (run.state == Run.State.PLAYING and not run._first_tap_done and run.wave == 1)
 	queue_redraw()
 
 
-func _in_play_area(pos: Vector2) -> bool:
-	return pos.y > HEADER_H and pos.y < _size().y - BAR_H
-
-
-# --- Input --------------------------------------------------------------------
+# --- Input (True Multi-Touch + Desktop Mouse, zero double-firing) -------------
 
 func _unhandled_input(event: InputEvent) -> void:
 	if run == null:
 		return
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			if run.state == Run.State.PLACING:
+				_active_touch = event.index
+			_press(event.position)
+		else:
+			if event.index == _active_touch or run.state == Run.State.PLACING:
+				_active_touch = -1
+				_release(event.position)
+	elif event is InputEventScreenDrag:
+		if run.state == Run.State.PLACING and (event.index == _active_touch or _active_touch == -1):
+			_aim(event.position)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			_press(event.position)
 		else:
@@ -105,32 +169,72 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _press(pos: Vector2) -> void:
 	match run.state:
+		Run.State.TITLE:
+			if _play_btn.has_point(pos):
+				if sfx != null:
+					sfx.play_card_pick()
+				main.start_from_title()
 		Run.State.OVER:
-			if _over_clock > 1.0:
-				main.new_game()
+			if _over_clock > 0.6 and (_retry_btn.has_point(pos) or pos.y > _size().y * 0.7):
+				if sfx != null:
+					sfx.play_card_pick()
+				main.new_game(false)
+		Run.State.PAUSED:
+			if _pause_btns.get("resume", Rect2()).has_point(pos):
+				run.resume()
+			elif _pause_btns.get("sound", Rect2()).has_point(pos):
+				if sfx != null:
+					sfx.toggle_mute()
+			elif _pause_btns.get("haptics", Rect2()).has_point(pos):
+				if sfx != null:
+					sfx.toggle_haptics()
+			elif _pause_btns.get("restart", Rect2()).has_point(pos):
+				main.new_game(false)
+			elif _pause_btns.get("menu", Rect2()).has_point(pos):
+				main.new_game(true)
+		Run.State.DRAFTING:
+			if run.can_dismiss_draft() and _later_btn.has_point(pos):
+				if sfx != null:
+					sfx.play_card_pick()
+				run.dismiss_draft()
+				return
+			for i in _draft_rects.size():
+				if _draft_rects[i].has_point(pos):
+					if sfx != null:
+						sfx.play_card_pick()
+					run.choose_draft(i)
+					return
 		Run.State.PLACING:
+			if _back_btn.has_point(pos):
+				if sfx != null:
+					sfx.play_card_pick()
+				run.cancel_placing()
+				return
 			_aim(pos)
-		_:
-			if not _in_play_area(pos):
+		Run.State.PLAYING, Run.State.EXPANDING:
+			if _pause_btn.has_point(pos):
+				run.pause()
 				return
 			var wp: Vector2 = view.screen_to_world(pos)
-			if run.collect_near(wp):
+			if run.tap_pickup(wp):
+				if sfx != null:
+					sfx.play_card_pick()
 				return
 			if run.world.tap_hazard(wp):
 				return
-			var id: int = run.world.nearest_tappable(wp)
+			var id: int = run.world.nearest_tappable(wp, 18.0)
 			if id >= 0:
+				run.mark_first_tap()
 				run.world.tap_light(id)
 
 
 func _release(pos: Vector2) -> void:
 	if run.state != Run.State.PLACING:
 		return
+	if _back_btn.has_point(pos):
+		return
 	_aim(pos)
 	match _kind:
-		"spot":
-			if run.place_at(view.screen_to_world(pos)):
-				_clear_placing()
 		"link":
 			if _hover >= 0 and run.place_link(_links[_hover]):
 				_clear_placing()
@@ -142,130 +246,406 @@ func _release(pos: Vector2) -> void:
 func _begin_placing() -> void:
 	_clear_placing()
 	var def: Dictionary = run.card_def(run.placing)
-	_kind = def.target
-	match _kind:
-		"spot":
-			var spots: Array = []
-			for r in run.world.roads:
-				var steps := int(r.p_a.distance_to(r.p_b) / 5.0)
-				for k in range(1, steps):
-					for side in [1.0, -1.0]:
-						var p: Vector2 = r.p_a.lerp(r.p_b, float(k) / steps) + Vector2(-r.dir.y, r.dir.x) * side * run.world.tuning.house_offset()
-						var spot: Dictionary = run.world.house_spot(p)
-						if not spot.is_empty():
-							spots.append(spot.lane.point_at(spot.s) + Vector2(-spot.lane.heading.y, spot.lane.heading.x) * run.world.tuning.house_offset())
-			view.build_spots = spots
-		"link":
-			_links = run.world.road_candidates()
-			view.build_links = _links
-		_:
-			_targets = run.valid_targets(run.placing)
-			view.highlight = {"kind": _kind, "ids": _targets, "hover": -1}
+	_kind = def.get("target", "")
+	if _kind == "link":
+		_links = run.world.road_candidates()
+		view.build_links = _links
+	else:
+		_targets = run.valid_targets(run.placing)
+		view.highlight = {"kind": _kind, "ids": _targets, "hover": -1}
 
 
-## Update what the finger is over while choosing a place.
 func _aim(pos: Vector2) -> void:
-	match _kind:
-		"spot":
-			var wp: Vector2 = view.screen_to_world(pos)
-			var spot: Dictionary = run.world.house_spot(wp) if _in_play_area(pos) else {}
-			view.build_preview = {"pos": wp, "ok": not spot.is_empty(), "lane": spot.get("lane"), "s": spot.get("s", 0.0)}
-		"link":
-			_hover = -1
-			var best := 60.0
-			for i in _links.size():
-				var d: float = view.to_screen(_links[i].mid).distance_to(pos)
-				if d < best:
-					best = d
-					_hover = i
-			view.build_link_hover = _hover
-		_:
-			_hover = view.pick_target(_kind, _targets, pos)
-			view.highlight.hover = _hover
+	if _kind == "link":
+		_hover = -1
+		var best := 68.0
+		for i in _links.size():
+			var d: float = view.to_screen(_links[i].mid).distance_to(pos)
+			if d < best:
+				best = d
+				_hover = i
+		view.build_link_hover = _hover
+	else:
+		_hover = view.pick_target(_kind, _targets, pos)
+		view.highlight.hover = _hover
 
 
-# --- Drawing --------------------------------------------------------------------
+# --- Drawing ------------------------------------------------------------------
 
 func _draw() -> void:
 	if run == null:
 		return
 	var s := _size()
-	_draw_pickups()
-	_draw_header(s)
-	_draw_bar(s)
-	if run.state == Run.State.PLACING:
-		_draw_prompt(s)
-	if run.state == Run.State.OVER:
-		_draw_game_over(s)
+	match run.state:
+		Run.State.TITLE:
+			_draw_title(s)
+		Run.State.OVER:
+			_draw_header(s)
+			_draw_game_over(s)
+		Run.State.PAUSED:
+			_draw_header(s)
+			_draw_bottom_bar(s)
+			_draw_pause(s)
+		Run.State.DRAFTING:
+			_draw_header(s)
+			_draw_bottom_bar(s)
+			_draw_draft(s)
+		Run.State.PLACING:
+			_draw_header(s)
+			_draw_placing_prompt(s)
+		_:
+			_draw_header(s)
+			_draw_bottom_bar(s)
+			if run.state == Run.State.EXPANDING:
+				_draw_expand_banner(s)
+			elif _toast_timer > 0.0:
+				_draw_toast(s)
 
 
-func _text(t: String, pos: Vector2, width: float, size: int, col: Color, align := HORIZONTAL_ALIGNMENT_LEFT) -> void:
-	draw_string(_font, pos + Vector2(2, 2), t, align, width, size, Color(0, 0, 0, 0.6))
-	draw_string(_font, pos, t, align, width, size, col)
+func _draw_toast(s: Vector2) -> void:
+	var a := clampf(_toast_timer / 0.45, 0.0, 1.0)
+	var w := clampf(_toast_msg.length() * 9.5 + 36.0, 180.0, s.x - 48.0)
+	var r := Rect2(s.x * 0.5 - w * 0.5, HEADER_H + _safe_top + 14.0, w, 36.0)
+	_rrect(r, Color(INK, 0.88 * a), 18.0, Color(_toast_col, 0.9 * a), 1.5)
+	_text_b(_toast_msg, Vector2(r.position.x, r.position.y + 24.0), r.size.x, 14, Color(1, 1, 1, a), HORIZONTAL_ALIGNMENT_CENTER)
 
 
-func _draw_prompt(s: Vector2) -> void:
-	var def: Dictionary = run.card_def(run.placing)
-	var col := Color(def.color)
-	draw_rect(Rect2(0, HEADER_H, s.x, 84), Color(0, 0, 0, 0.7))
-	draw_circle(Vector2(46, HEADER_H + 42), 30, col)
-	_card_icon(def, Vector2(46, HEADER_H + 42), 12.0)
-	_text(def.name.to_upper(), Vector2(92, HEADER_H + 36), s.x - 100, 28, Color.WHITE)
-	var hint := {"intersection": "Drag onto a glowing junction", "road": "Drag onto a glowing road", "house": "Drag onto a glowing house", "spot": "Drag beside a road, release to build", "link": "Tap a + to build that road"}
-	_text(def.desc, Vector2(92, HEADER_H + 58), s.x - 100, 15, Color(1, 1, 1, 0.85))
-	_text("Paused. " + hint.get(def.target, ""), Vector2(92, HEADER_H + 77), s.x - 100, 15, Color(1, 0.95, 0.5))
+func _rrect(r: Rect2, col: Color, radius: float = 14.0, border_col: Color = Color(0, 0, 0, 0), border_w: float = 0.0) -> void:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = col
+	sb.set_corner_radius_all(int(radius))
+	if border_w > 0.0:
+		sb.border_color = border_col
+		sb.set_border_width_all(int(border_w))
+	draw_style_box(sb, r)
 
 
-func _draw_pickups() -> void:
-	for p in run.pickups:
-		var def: Dictionary = run.card_def(p.card)
-		var left: float = p.ttl - p.age
-		if left < 5.0 and fmod(_clock, 0.4) < 0.2:
-			continue
-		var c: Vector2 = view.to_screen(p.pos) + Vector2(0, -3.0 * sin(_clock * 4.0 + p.pos.x))
-		var col := Color(def.color)
-		draw_circle(c + Vector2(0, 4), 30, Color(0, 0, 0, 0.3))
-		draw_circle(c, 32, Color.WHITE)
-		draw_circle(c, 28, col)
-		draw_arc(c, 36, -PI / 2.0, -PI / 2.0 + TAU * clampf(left / p.ttl, 0.0, 1.0), 32, Color(1, 1, 1, 0.9), 4.0)
-		_card_icon(def, c, 12.0)
-		draw_string_outline(_font, c + Vector2(-60, 60), def.name, HORIZONTAL_ALIGNMENT_CENTER, 120, 17, 6, Color("2b2f38"))
-		draw_string(_font, c + Vector2(-60, 60), def.name, HORIZONTAL_ALIGNMENT_CENTER, 120, 17, Color.WHITE)
+func _text_b(t: String, pos: Vector2, width: float, size: int, col: Color, align := HORIZONTAL_ALIGNMENT_LEFT, shadow: bool = false) -> void:
+	if shadow:
+		draw_string(_font_bold, pos + Vector2(0, 2), t, align, width, size, Color(0, 0, 0, 0.38))
+	draw_string(_font_bold, pos, t, align, width, size, col)
+
+
+func _text_m(t: String, pos: Vector2, width: float, size: int, col: Color, align := HORIZONTAL_ALIGNMENT_LEFT) -> void:
+	draw_string(_font_med, pos, t, align, width, size, col)
+
+
+func _draw_title(s: Vector2) -> void:
+	# Seamless edge-to-edge meadow: subtle soft pill/glow behind logo text instead of hard bars
+	var cy := _safe_top + 86.0
+	var cx := s.x * 0.5
+	var glow := PackedColorArray([Color(0.12, 0.15, 0.18, 0.34), Color(0.12, 0.15, 0.18, 0.0)])
+	for i in 12:
+		var t0 := float(i) / 12.0
+		var a := (1.0 - t0) * 0.22
+		draw_rect(Rect2(0, t0 * 220.0 + (0.0 if i > 0 else 0.0), s.x, 220.0 / 12.0 + 1.0), Color(0.14, 0.17, 0.19, a))
+	for i in 10:
+		var t0 := float(i) / 10.0
+		var a := t0 * 0.2
+		var by := s.y - 190.0 - _safe_bottom + t0 * (190.0 + _safe_bottom)
+		draw_rect(Rect2(0, by, s.x, 20.0), Color(0.14, 0.17, 0.19, a))
+	var _unused_glow := glow
+
+	# Traffic-light triad emblem
+	_rrect(Rect2(cx - 56, cy - 20, 112, 40), INK, 20.0)
+	draw_circle(Vector2(cx - 32, cy), 11, Color("ff4d4d"))
+	draw_circle(Vector2(cx, cy), 11, Color("ffd23f"))
+	draw_circle(Vector2(cx + 32, cy), 11, Color("3de060"))
+
+	draw_string(_font_bold, Vector2(0, cy + 88), "TRAFFIX", HORIZONTAL_ALIGNMENT_CENTER, s.x, 66, Color(INK, 0.52))
+	_text_b("TRAFFIX", Vector2(0, cy + 84), s.x, 66, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	_rrect(Rect2(cx - 134, cy + 96, 268, 30), Color(INK, 0.52), 15.0)
+	_text_m("keep the little town flowing", Vector2(0, cy + 117), s.x, 16, Color(1, 1, 1, 0.96), HORIZONTAL_ALIGNMENT_CENTER)
+
+	if _best > 0:
+		var br := Rect2(cx - 88, s.y - 210 - _safe_bottom, 176, 38)
+		_rrect(br, Color(INK, 0.85), 19.0)
+		_text_b("BEST  %d" % _best, Vector2(br.position.x, br.position.y + 26), br.size.x, 18, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+
+	var pw := minf(s.x - 84.0, 320.0)
+	_play_btn = Rect2(cx - pw * 0.5, s.y - 148 - _safe_bottom, pw, 72)
+	var pulse := 1.0 + 0.02 * sin(_clock * 4.0)
+	var pr := _play_btn.grow((pulse - 1.0) * 24.0)
+	_rrect(Rect2(pr.position + Vector2(0, 6), pr.size), Color("1e6e4b"), 36.0)
+	_rrect(pr, MINT, 36.0)
+	_text_b("PLAY", Vector2(pr.position.x, pr.position.y + 48), pr.size.x, 32, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _draw_header(s: Vector2) -> void:
-	draw_rect(Rect2(0, 0, s.x, HEADER_H), Color("22252b"))
+	var h := HEADER_H + _safe_top
+	draw_rect(Rect2(0, 0, s.x, h), Color(INK, 0.95))
+	var y0 := _safe_top
+
+	# Score + animated combo badge
 	var score: int = run.world.score()
-	var size := 34 + int(10.0 * _bump)
-	_text(str(score), Vector2(16, 40), 200, size, Color("ffd84a") if _bump > 0.0 else Color.WHITE)
-	var mins := int(run.world.time / 60.0)
-	_text("%d:%02d" % [mins, int(run.world.time) % 60], Vector2(16, 58), 100, 14, Color(1, 1, 1, 0.6))
-	var lives: int = run.world.lives
-	var maxl: int = maxi(lives, run.world.tuning.lives)
-	for i in maxl:
-		var c := Vector2(s.x - 24.0 - i * 30.0, 32.0)
-		_heart(c, 11.0, Color("e0457b") if i < lives else Color(1, 1, 1, 0.18))
+	var sc_size := 34 + int(8.0 * _bump)
+	_text_b(str(score), Vector2(18, y0 + 44), 140, sc_size, GOLD if _bump > 0.0 else Color.WHITE)
+	if run.world.combo > 1:
+		var ccol := GOLD if run.world.combo < 5 else CORAL
+		var pill := Rect2(18, y0 + 50, 56, 20)
+		_rrect(pill, ccol, 10.0)
+		_text_b("x%d" % run.world.combo, Vector2(pill.position.x, pill.position.y + 15), pill.size.x, 13, INK, HORIZONTAL_ALIGNMENT_CENTER)
+		var ck := clampf(run.world.combo_timer / maxf(run.world.tuning.combo_window, 0.1), 0.0, 1.0)
+		draw_rect(Rect2(80, y0 + 58, 44 * ck, 4), ccol)
+	else:
+		_text_m("BEST %d" % maxi(_best, score), Vector2(18, y0 + 64), 120, 12, Color(1, 1, 1, 0.55))
+
+	# Center: Ambulance urgent bar OR Wave progress bar
 	var amb = null
 	for car in run.world._ambulances:
 		if amb == null or car.deadline < amb.deadline:
 			amb = car
+	var cx := s.x * 0.5
 	if amb != null:
-		_draw_ambulance_timer(s, amb)
-	elif run.world.active_hazards() > 0 and fmod(_clock, 0.6) < 0.4:
-		_text("TAP THE HAZARD!", Vector2(0, 40), s.x, 20, Color("ffb040"), HORIZONTAL_ALIGNMENT_CENTER)
+		var k := clampf(amb.deadline / maxf(amb.deadline_max, 0.1), 0.0, 1.0)
+		var r := Rect2(cx - 82, y0 + 22, 164, 30)
+		var late := k < 0.32
+		var acol := Color("3d8bff") if not late else (Color("ff3b30") if fmod(_clock, 0.35) < 0.18 else Color("ff8a80"))
+		_rrect(r, Color(1, 1, 1, 0.15), 15.0)
+		_rrect(Rect2(r.position, Vector2(maxf(20.0, r.size.x * k), r.size.y)), acol, 15.0)
+		_text_b("AMBULANCE %ds" % ceili(maxf(amb.deadline, 0.0)), Vector2(r.position.x, r.position.y + 20), r.size.x, 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	else:
+		_text_b("WAVE %d" % run.wave, Vector2(cx - 80, y0 + 30), 160, 14, Color(1, 1, 1, 0.85), HORIZONTAL_ALIGNMENT_CENTER)
+		var bar := Rect2(cx - 72, y0 + 38, 144, 12)
+		_rrect(bar, Color(1, 1, 1, 0.16), 6.0)
+		var wk: float = run.wave_progress()
+		if wk > 0.02:
+			_rrect(Rect2(bar.position, Vector2(maxf(12.0, bar.size.x * wk), bar.size.y)), GOLD, 6.0)
+		_text_m("%d to next" % run.cars_to_next_wave(), Vector2(cx - 80, y0 + 66), 160, 12, Color(1, 1, 1, 0.55), HORIZONTAL_ALIGNMENT_CENTER)
+
+	# Right: Pause button + Hearts
+	_pause_btn = Rect2(s.x - 52, y0 + 18, 38, 38)
+	_rrect(_pause_btn, Color(1, 1, 1, 0.12), 12.0)
+	draw_rect(Rect2(_pause_btn.position + Vector2(12, 10), Vector2(4.5, 18)), Color.WHITE)
+	draw_rect(Rect2(_pause_btn.position + Vector2(21.5, 10), Vector2(4.5, 18)), Color.WHITE)
+
+	var lives: int = run.world.lives
+	var maxl: int = maxi(lives, run.world.tuning.lives)
+	for i in maxl:
+		var hc := Vector2(s.x - 74 - i * 24, y0 + 38)
+		_heart(hc, 8.5, Color("f04e7f") if i < lives else Color(1, 1, 1, 0.2))
 
 
-## The most urgent ambulance: a draining bar across the header.
-func _draw_ambulance_timer(s: Vector2, car) -> void:
-	var k: float = clampf(car.deadline / car.deadline_max, 0.0, 1.0)
-	var r := Rect2(s.x / 2.0 - 90.0, 14.0, 180.0, 26.0)
-	var late := k < 0.3
-	var col := Color("3d8bff") if not late else (Color("ff3030") if fmod(_clock, 0.4) < 0.2 else Color("ff8a80"))
-	draw_rect(r, Color(1, 1, 1, 0.12))
-	draw_rect(Rect2(r.position, Vector2(r.size.x * k, r.size.y)), col)
-	draw_rect(r, Color.WHITE, false, 2.0)
-	_text("AMBULANCE  %ds" % ceili(maxf(car.deadline, 0.0)), Vector2(r.position.x, r.position.y + 20.0), r.size.x, 16, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-	_text("get it there in time", Vector2(0, 62), s.x, 12, Color(1, 1, 1, 0.55), HORIZONTAL_ALIGNMENT_CENTER)
+func _draw_bottom_bar(s: Vector2) -> void:
+	var h := BAR_H + _safe_bottom
+	var y := s.y - h
+	draw_rect(Rect2(0, y, s.x, h), Color(INK, 0.92))
+	if run.world.active_curses.is_empty():
+		if not run._first_tap_done and run.wave == 1:
+			_text_m("Tap lights", Vector2(0, y + 27), s.x, 14, Color(1, 1, 1, 0.78), HORIZONTAL_ALIGNMENT_CENTER)
+		elif not run.pickups.is_empty():
+			_text_b("Tap + upgrade on map", Vector2(0, y + 27), s.x, 13, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	else:
+		var x := 14.0
+		for cid in run.world.active_curses:
+			var def: Dictionary = run.curse_def(cid)
+			var label: String = def.get("name", cid)
+			var w := maxf(82.0, label.length() * 8.2 + 22.0)
+			if x + w > s.x - 10.0:
+				break
+			var chip := Rect2(x, y + 11, w, 26)
+			_rrect(chip, Color(def.get("color", "d94343")), 13.0)
+			_text_b(label, Vector2(chip.position.x, chip.position.y + 18), chip.size.x, 11, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+			x += w + 8.0
+
+
+func _draw_expand_banner(s: Vector2) -> void:
+	var r := Rect2(s.x * 0.5 - 120, HEADER_H + _safe_top + 18, 240, 44)
+	_rrect(r, Color(MINT, 0.95), 22.0)
+	_text_b("TOWN GREW!", Vector2(r.position.x, r.position.y + 28), r.size.x, 17, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _draw_draft(s: Vector2) -> void:
+	draw_rect(Rect2(Vector2.ZERO, s), Color(0.11, 0.13, 0.17, 0.78))
+	var is_bargain: bool = run.draft_is_bargain
+	var top_y := HEADER_H + _safe_top + 42.0
+	_text_b("BARGAIN DRAFT" if is_bargain else "CHOOSE UPGRADE", Vector2(0, top_y), s.x, 28, GOLD if is_bargain else Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, true)
+
+	_draft_rects.clear()
+	var card_w := minf(s.x - 36.0, 460.0)
+	var card_x := (s.x - card_w) * 0.5
+	var n: int = run.draft_offers.size()
+	var card_h := 162.0 if is_bargain else 112.0
+	var gap := 16.0
+	var total_h := n * card_h + (n - 1) * gap
+	var bottom_reserve := 88.0 if run.can_dismiss_draft() else 36.0
+	var start_y := maxf(top_y + 32.0, s.y - _safe_bottom - total_h - bottom_reserve)
+
+	for i in n:
+		var offer: Dictionary = run.draft_offers[i]
+		var cdef: Dictionary = run.card_def(offer.card)
+		var has_curse: bool = offer.curse != ""
+		var this_h := 162.0 if has_curse else (112.0 if not is_bargain else 124.0)
+		var r := Rect2(card_x, start_y, card_w, this_h)
+		start_y += this_h + gap
+		_draft_rects.append(r)
+
+		# Card shadow + base cream container
+		_rrect(Rect2(r.position + Vector2(0, 6), r.size), Color(0, 0, 0, 0.36), 20.0)
+		_rrect(r, CREAM, 20.0)
+
+		if not has_curse:
+			# Clean Mint left accent bar for pure upgrades
+			var stripe := StyleBoxFlat.new()
+			stripe.bg_color = MINT
+			stripe.corner_radius_top_left = 20
+			stripe.corner_radius_bottom_left = 20
+			draw_style_box(stripe, Rect2(r.position.x, r.position.y, 10.0, r.size.y))
+
+		var top_center_y := r.position.y + (46.0 if has_curse else r.size.y * 0.5)
+		var col := Color(cdef.get("color", "3a7fc9"))
+		var ic := Vector2(r.position.x + 56.0, top_center_y)
+		draw_circle(ic, 30.0, col)
+		_card_icon(offer.card, ic, 12.0)
+
+		# Tiny "+ UPGRADE" mint badge on bargain cards so top vs bottom reads instantly
+		var text_x := r.position.x + 102.0
+		var text_w := r.size.x - 118.0
+		if has_curse:
+			var badge := Rect2(text_x, r.position.y + 12.0, 86.0, 18.0)
+			_rrect(badge, Color(MINT, 0.18), 9.0)
+			_text_b("+ UPGRADE", Vector2(badge.position.x, badge.position.y + 13.0), badge.size.x, 10, MINT.darkened(0.25), HORIZONTAL_ALIGNMENT_CENTER)
+			_text_b(cdef.get("name", offer.card), Vector2(text_x, r.position.y + 52.0), text_w, 22, INK)
+			_text_m(cdef.get("desc", ""), Vector2(text_x, r.position.y + 74.0), text_w, 15, Color("434a57"))
+		else:
+			_text_b(cdef.get("name", offer.card), Vector2(text_x, top_center_y - 4.0), text_w, 22, INK)
+			_text_m(cdef.get("desc", ""), Vector2(text_x, top_center_y + 20.0), text_w, 15, Color("434a57"))
+
+		if has_curse:
+			var udef: Dictionary = run.curse_def(offer.curse)
+			var ucol := Color(udef.get("color", "d94343"))
+			var split_y := r.position.y + 92.0
+			var bot := Rect2(r.position.x, split_y, r.size.x, r.end.y - split_y)
+			# Distinct coral-tinted bottom half with crisp rounded bottom corners
+			var bot_sb := StyleBoxFlat.new()
+			bot_sb.bg_color = Color("f6dfdd")
+			bot_sb.corner_radius_bottom_left = 20
+			bot_sb.corner_radius_bottom_right = 20
+			bot_sb.border_color = CORAL
+			bot_sb.border_width_top = 2
+			bot_sb.border_width_left = 2
+			bot_sb.border_width_right = 2
+			bot_sb.border_width_bottom = 2
+			draw_style_box(bot_sb, bot)
+
+			# Crisp warning triangle icon
+			var tri_c := Vector2(bot.position.x + 34.0, bot.position.y + bot.size.y * 0.5)
+			var tri := PackedVector2Array([
+				tri_c + Vector2(0.0, -13.0),
+				tri_c + Vector2(14.0, 11.0),
+				tri_c + Vector2(-14.0, 11.0),
+			])
+			draw_colored_polygon(tri, ucol)
+			_text_b("!", Vector2(tri_c.x - 10.0, tri_c.y + 8.0), 20.0, 16, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+
+			var ctxt_x := bot.position.x + 60.0
+			var ctxt_w := bot.size.x - 74.0
+			_text_b("CURSE: %s" % udef.get("name", offer.curse), Vector2(ctxt_x, bot.position.y + 27.0), ctxt_w, 13, ucol.darkened(0.28))
+			_text_b(udef.get("desc", ""), Vector2(ctxt_x, bot.position.y + 50.0), ctxt_w, 14, INK)
+
+	if run.can_dismiss_draft():
+		_later_btn = Rect2(s.x * 0.5 - 78.0, s.y - _safe_bottom - 66.0, 156.0, 44.0)
+		_rrect(_later_btn, Color(1, 1, 1, 0.16), 22.0, Color(1, 1, 1, 0.35), 1.5)
+		_text_b("LATER", Vector2(_later_btn.position.x, _later_btn.position.y + 28.0), _later_btn.size.x, 15, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	else:
+		_later_btn = Rect2()
+
+
+func _draw_placing_prompt(s: Vector2) -> void:
+	var def: Dictionary = run.card_def(run.placing)
+	var col := Color(def.get("color", "3a7fc9"))
+	var y := HEADER_H + _safe_top
+	draw_rect(Rect2(0, y, s.x, 84), Color(INK, 0.92))
+	draw_circle(Vector2(42, y + 42), 26, col)
+	_card_icon(run.placing, Vector2(42, y + 42), 10.5)
+	_text_b(def.get("name", "").to_upper(), Vector2(82, y + 36), s.x - 180, 22, Color.WHITE)
+	var hint := "Tap a glowing junction" if _kind == "intersection" else ("Tap a glowing road" if _kind == "road" else "Tap a + to build a road")
+	_text_m(hint, Vector2(82, y + 60), s.x - 180, 15, GOLD)
+
+	_back_btn = Rect2(s.x - 92, y + 22, 76, 40)
+	_rrect(_back_btn, Color(1, 1, 1, 0.16), 12.0)
+	_text_b("BACK", Vector2(_back_btn.position.x, _back_btn.position.y + 26), _back_btn.size.x, 15, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _draw_pause(s: Vector2) -> void:
+	draw_rect(Rect2(Vector2.ZERO, s), Color(0.1, 0.12, 0.16, 0.78))
+	var pw := minf(s.x - 80.0, 320.0)
+	var px := (s.x - pw) * 0.5
+	var py := s.y * 0.24
+	_rrect(Rect2(px - 20, py - 24, pw + 40, 420), CREAM, 26.0)
+	_text_b("PAUSED", Vector2(px, py + 24), pw, 32, INK, HORIZONTAL_ALIGNMENT_CENTER)
+
+	var sound_txt := "SOUND: OFF" if (sfx != null and sfx.muted) else "SOUND: ON"
+	var hap_txt := "HAPTICS: OFF" if (sfx != null and not sfx.haptics_enabled) else "HAPTICS: ON"
+	var items := [
+		["resume", "RESUME", MINT],
+		["sound", sound_txt, Color("4895ef")],
+		["haptics", hap_txt, Color("4895ef")],
+		["restart", "RESTART RUN", Color("f08a24")],
+		["menu", "MAIN MENU", Color("6b7280")],
+	]
+	_pause_btns.clear()
+	for i in items.size():
+		var r := Rect2(px, py + 58 + i * 64, pw, 50)
+		_pause_btns[items[i][0]] = r
+		_rrect(r, items[i][2], 14.0)
+		_text_b(items[i][1], Vector2(r.position.x, r.position.y + 32), r.size.x, 18, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _draw_game_over(s: Vector2) -> void:
+	var w: Dictionary = run.world.stats
+	draw_rect(Rect2(Vector2.ZERO, s), Color(0.11, 0.13, 0.17, 0.94))
+	var y0 := _safe_top + 66.0
+	var msg := "BACKED UP!" if run.world.overflowed else "OUT OF LIVES"
+	_text_b(msg, Vector2(0, y0), s.x, 34, Color("ff6e6a"), HORIZONTAL_ALIGNMENT_CENTER)
+	_text_b(str(run.world.score()), Vector2(0, y0 + 78), s.x, 76, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	var sub := "NEW BEST!" if _new_best else ("best %d" % _best if _best > 0 else "points")
+	_text_m(sub, Vector2(0, y0 + 108), s.x, 19, Color(1, 1, 1, 0.85), HORIZONTAL_ALIGNMENT_CENTER)
+
+	var t: int = int(run.world.time)
+	var rows := [
+		["Wave reached", str(run.wave)],
+		["Survived", "%d:%02d" % [t / 60, t % 60]],
+		["Cars safe", str(w.completed)],
+		["Best combo", "x%d" % run.world.best_combo],
+		["Clutch saves", str(w.close_calls)],
+		["Queue flushes", str(run.world.flushes)],
+		["Truck deliveries", str(run.world.delivery_count)],
+		["Ambulances saved", str(w.ambulances)],
+	]
+	var y := y0 + 156.0
+	for row in rows:
+		_text_m(row[0], Vector2(44, y), 240, 19, Color(1, 1, 1, 0.78))
+		_text_b(row[1], Vector2(s.x - 244, y), 200, 21, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT)
+		y += 33.0
+	_draw_graph(Rect2(34, y + 18, s.x - 68, 128))
+
+	var bw := minf(s.x - 84.0, 320.0)
+	_retry_btn = Rect2(s.x * 0.5 - bw * 0.5, s.y - 118 - _safe_bottom, bw, 68)
+	if _over_clock > 0.6:
+		_rrect(Rect2(_retry_btn.position + Vector2(0, 5), _retry_btn.size), Color("1e6e4b"), 34.0)
+		_rrect(_retry_btn, MINT, 34.0)
+		_text_b("PLAY AGAIN", Vector2(_retry_btn.position.x, _retry_btn.position.y + 44), _retry_btn.size.x, 26, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _draw_graph(r: Rect2) -> void:
+	_rrect(r, Color(1, 1, 1, 0.08), 14.0)
+	_text_m("Traffic on the road", r.position + Vector2(14, 24), 260, 14, Color(1, 1, 1, 0.7))
+	var h: Array = run.world.history
+	if h.size() < 2:
+		return
+	var peak := 1.0
+	for e in h:
+		peak = maxf(peak, e[1])
+	var t_end: float = maxf(h.back()[0], 0.1)
+	var pts := PackedVector2Array()
+	pts.append(Vector2(r.position.x + 8, r.end.y - 6))
+	for e in h:
+		pts.append(Vector2(r.position.x + 8 + (r.size.x - 16) * e[0] / t_end, r.end.y - 6 - (r.size.y - 38.0) * e[1] / peak))
+	pts.append(Vector2(r.end.x - 8, r.end.y - 6))
+	draw_colored_polygon(pts, Color(1.0, 0.78, 0.25, 0.32))
+	draw_polyline(pts.slice(1, pts.size() - 1), GOLD, 3.0)
+	_text_b("peak %d" % int(peak), Vector2(r.end.x - 110, r.position.y + 24), 96, 14, GOLD, HORIZONTAL_ALIGNMENT_RIGHT)
 
 
 func _heart(c: Vector2, r: float, col: Color) -> void:
@@ -274,123 +654,48 @@ func _heart(c: Vector2, r: float, col: Color) -> void:
 	draw_colored_polygon(PackedVector2Array([c + Vector2(-r * 1.02, -r * 0.05), c + Vector2(r * 1.02, -r * 0.05), c + Vector2(0, r * 1.05)]), col)
 
 
-func _draw_bar(s: Vector2) -> void:
-	draw_rect(Rect2(0, s.y - BAR_H, s.x, BAR_H), Color("22252b"))
-	draw_rect(Rect2(0, s.y - BAR_H, s.x, 3), Color("3b404a"))
-	var left: int = maxi(run._next_drop - run.world.stats.completed, 0)
-	var gap: float = float(run.settings.get("drop_gap_max", 9))
-	var k: float = 1.0 - clampf(left / gap, 0.0, 1.0)
-	var bar := Rect2(24, s.y - BAR_H + 38, s.x - 48, 14)
-	draw_rect(bar, Color(1, 1, 1, 0.12))
-	draw_rect(Rect2(bar.position, Vector2(bar.size.x * k, bar.size.y)), Color("ffd84a"))
-	_text("Next upgrade in %d cars" % left, Vector2(0, s.y - BAR_H + 28), s.x, 17, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_CENTER)
-
-
-func _draw_game_over(s: Vector2) -> void:
-	var w: Dictionary = run.world.stats
-	draw_rect(Rect2(Vector2.ZERO, s), Color(0.08, 0.09, 0.11, 0.97))
-	var msg := "BACKED UP!" if run.world.overflowed else "OUT OF LIVES"
-	_text(msg, Vector2(0, 70), s.x, 40, Color("ff6a6a"), HORIZONTAL_ALIGNMENT_CENTER)
-	_text(str(run.world.score()), Vector2(0, 150), s.x, 76, Color("ffd84a"), HORIZONTAL_ALIGNMENT_CENTER)
-	var sub := "points"
-	if _new_best:
-		sub = "NEW BEST!"
-	elif _best > 0:
-		sub = "points   (best %d)" % _best
-	_text(sub, Vector2(0, 180), s.x, 20, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-	var done: int = w.completed
-	var avg: float = w.total_wait / maxf(done, 1)
-	var t: int = int(run.world.time)
-	var rows := [
-		["Survived", "%d:%02d" % [t / 60, t % 60]],
-		["Cars home safe", str(done)],
-		["Truck deliveries", str(run.world.delivery_count)],
-		["Average wait", "%.1fs" % avg],
-		["Light changes", str(w.light_changes)],
-		["Close calls", str(w.close_calls)],
-		["Upgrades taken", str(w.cards_played)],
-		["Houses and roads built", "%d / %d" % [w.houses_built, w.roads_built]],
-		["Ambulances saved", str(w.ambulances)],
-		["Hazards cleared", "%d / %d" % [w.cleared, w.crashes + w.roadworks]],
-		["Cars exploded", str(run.world.exploded_count)],
-	]
-	var y := 226.0
-	for row in rows:
-		_text(row[0], Vector2(40, y), 300, 20, Color(1, 1, 1, 0.8))
-		_text(row[1], Vector2(s.x - 240, y), 200, 22, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT)
-		y += 29.0
-	_draw_graph(Rect2(30, y + 10, s.x - 60, 120))
-	if _over_clock > 1.0:
-		var pulse := 0.6 + 0.4 * sin(_clock * 4.0)
-		_text("Tap to play again", Vector2(0, s.y - 40), s.x, 26, Color(1, 1, 1, pulse), HORIZONTAL_ALIGNMENT_CENTER)
-
-
-## Cars on the road over time (filled), with the peak marked.
-func _draw_graph(r: Rect2) -> void:
-	draw_rect(r, Color(1, 1, 1, 0.07))
-	_text("Traffic on the road", r.position + Vector2(8, 22), 300, 16, Color(1, 1, 1, 0.7))
-	var h: Array = run.world.history
-	if h.size() < 2:
-		return
-	var peak := 1.0
-	for e in h:
-		peak = maxf(peak, e[1])
-	var t_end: float = h.back()[0]
-	var pts := PackedVector2Array()
-	pts.append(Vector2(r.position.x, r.end.y))
-	for e in h:
-		pts.append(Vector2(r.position.x + r.size.x * e[0] / t_end, r.end.y - (r.size.y - 30.0) * e[1] / peak))
-	pts.append(Vector2(r.end.x, r.end.y))
-	draw_colored_polygon(pts, Color(1.0, 0.7, 0.2, 0.35))
-	var line := pts.slice(1, pts.size() - 1)
-	draw_polyline(line, Color("ffb040"), 3.0)
-	_text("peak %d" % int(peak), Vector2(r.end.x - 110, r.position.y + 22), 100, 16, Color("ffb040"), HORIZONTAL_ALIGNMENT_RIGHT)
-
-
-
-func _text_center(t: String, r: Rect2, size: int, col: Color) -> void:
-	draw_string(_font, Vector2(r.position.x, r.position.y + size), t, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, size, col)
-
-
-func _card_icon(def: Dictionary, c: Vector2, r: float) -> void:
+func _card_icon(id: String, c: Vector2, r: float) -> void:
 	var w := Color.WHITE
-	match def.id:
-		"stop_sign":
-			var pts := PackedVector2Array()
-			for i in 8:
-				pts.append(c + Vector2.from_angle(PI / 8.0 + TAU * i / 8.0) * r * 1.4)
-			draw_colored_polygon(pts, w)
-			draw_circle(c, r * 0.7, Color(0.8, 0.15, 0.15))
-		"roundabout":
-			draw_arc(c, r * 1.2, 0.0, TAU, 24, w, 4.0)
-			draw_circle(c, r * 0.45, w)
+	match id:
 		"right_on_red":
 			draw_line(c + Vector2(-r, r), c + Vector2(-r, -r * 0.3), w, 5.0)
 			draw_line(c + Vector2(-r, -r * 0.3), c + Vector2(r, -r * 0.3), w, 5.0)
 			draw_colored_polygon(PackedVector2Array([c + Vector2(r * 0.6, -r), c + Vector2(r * 1.5, -r * 0.3), c + Vector2(r * 0.6, r * 0.4)]), w)
-		"timer_light":
-			draw_arc(c, r * 1.2, 0.0, TAU, 24, w, 4.0)
-			draw_line(c, c + Vector2(0, -r), w, 4.0)
-			draw_line(c, c + Vector2(r * 0.7, 0), w, 4.0)
-		"fast_intersection", "fast_road":
-			for k in 3:
-				var y := (k - 1) * r * 0.8
-				draw_line(c + Vector2(-r * 1.3, y), c + Vector2(r * 0.5 - absf(y) * 0.3, y), w, 4.0)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(r * 0.4, -r), c + Vector2(r * 1.5, 0), c + Vector2(r * 0.4, r)]), w)
+		"green_wave":
+			draw_circle(c + Vector2(-r * 0.85, 0), r * 0.45, w)
+			draw_circle(c + Vector2(r * 0.85, 0), r * 0.45, w)
+			draw_line(c + Vector2(-r * 0.4, 0), c + Vector2(r * 0.4, 0), w, 4.0)
+		"one_way":
+			draw_line(c + Vector2(-r * 1.2, 0), c + Vector2(r * 0.7, 0), w, 5.5)
+			draw_colored_polygon(PackedVector2Array([c + Vector2(r * 0.4, -r * 0.9), c + Vector2(r * 1.4, 0), c + Vector2(r * 0.4, r * 0.9)]), w)
+		"loading_bay":
+			draw_rect(Rect2(c + Vector2(-r * 1.1, -r * 0.6), Vector2(r * 1.5, r * 1.2)), w)
+			draw_rect(Rect2(c + Vector2(r * 0.5, -r * 0.4), Vector2(r * 0.7, r * 0.8)), w)
+		"siren_override":
+			draw_rect(Rect2(c + Vector2(-r * 0.28, -r * 1.0), Vector2(r * 0.56, r * 2.0)), w)
+			draw_rect(Rect2(c + Vector2(-r * 1.0, -r * 0.28), Vector2(r * 2.0, r * 0.56)), w)
+		"fast_road":
+			# Double speed chevrons
+			for off in [-r * 0.45, r * 0.35]:
+				draw_line(c + Vector2(off - r * 0.4, -r * 0.75), c + Vector2(off + r * 0.35, 0), w, 4.0)
+				draw_line(c + Vector2(off - r * 0.4, r * 0.75), c + Vector2(off + r * 0.35, 0), w, 4.0)
+		"fast_intersection":
+			# Lightning bolt for quick clearing
+			var bolt := PackedVector2Array([
+				c + Vector2(r * 0.2, -r * 1.2),
+				c + Vector2(-r * 0.75, r * 0.1),
+				c + Vector2(0.0, r * 0.1),
+				c + Vector2(-r * 0.2, r * 1.2),
+				c + Vector2(r * 0.75, -r * 0.1),
+				c + Vector2(0.0, -r * 0.1),
+			])
+			draw_colored_polygon(bolt, w)
 		"patience":
-			draw_line(c + Vector2(-r, -r), c + Vector2(r, -r), w, 4.0)
-			draw_line(c + Vector2(-r, r), c + Vector2(r, r), w, 4.0)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-r * 0.9, -r), c + Vector2(r * 0.9, -r), c + Vector2(0, 0)]), w)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-r * 0.9, r), c + Vector2(r * 0.9, r), c + Vector2(0, 0)]), w)
-		"new_house":
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-r * 1.2, -r * 0.1), c + Vector2(0, -r * 1.3), c + Vector2(r * 1.2, -r * 0.1)]), w)
-			draw_rect(Rect2(c + Vector2(-r * 0.9, -r * 0.1), Vector2(r * 1.8, r * 1.2)), w)
-			draw_rect(Rect2(c + Vector2(-r * 0.25, r * 0.35), Vector2(r * 0.5, r * 0.75)), Color(0, 0, 0, 0.35))
+			# Minimal clock dial for extra patience
+			draw_arc(c, r * 1.05, 0.0, TAU, 24, w, 3.6)
+			draw_line(c, c + Vector2(0.0, -r * 0.68), w, 3.2)
+			draw_line(c, c + Vector2(r * 0.52, 0.0), w, 3.2)
 		"extra_life":
-			var h := Vector2(c.x, c.y)
-			draw_circle(h + Vector2(-r * 0.55, -r * 0.3), r * 0.65, w)
-			draw_circle(h + Vector2(r * 0.55, -r * 0.3), r * 0.65, w)
-			draw_colored_polygon(PackedVector2Array([h + Vector2(-r * 1.2, 0), h + Vector2(r * 1.2, 0), h + Vector2(0, r * 1.3)]), w)
-		"new_road":
+			_heart(c, r * 1.1, w)
+		_:
 			draw_line(c + Vector2(-r * 1.3, r * 0.9), c + Vector2(r * 1.3, -r * 0.9), w, r * 0.9)
-			draw_line(c + Vector2(-r * 1.0, r * 0.7), c + Vector2(r * 1.0, -r * 0.7), Color(0.2, 0.2, 0.2), 2.0)

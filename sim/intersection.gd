@@ -39,6 +39,10 @@ var wear_max := 0
 var ring_step := -1 # roundabout travel: -1 = decreasing angle (counter-clockwise on screen)
 var half := 3.0
 var lane_width := 3.0
+var siren_override := false # ambulances automatically trigger green on approach
+var historic := false # Historic Plaza curse: no upgrades here, 2x score on crossing
+var green_phase_clears := 0 # waiting cars cleared during current green phase
+var green_phase_had_queue := false
 
 var _movements := {}
 
@@ -107,7 +111,7 @@ func is_tappable() -> bool:
 
 ## Stop signs and roundabouts need a real junction, and replace the light.
 func can_change_control() -> bool:
-	return control == Ctl.LIGHT and arms.size() >= 3
+	return control == Ctl.LIGHT and arms.size() >= 3 and not historic
 
 
 func set_control(c: int) -> void:
@@ -120,7 +124,7 @@ func set_control(c: int) -> void:
 
 
 func tick(dt: float) -> void:
-	light.tick(dt)
+	light.tick(dt, box_cars.is_empty())
 	if control == Ctl.LIGHT and auto_interval > 0.0 and light.is_tappable():
 		auto_timer += dt
 		if auto_timer >= auto_interval:
