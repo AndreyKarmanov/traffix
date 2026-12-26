@@ -593,11 +593,11 @@ func _update_lane(lane, dt: float) -> void:
 			if not can_enter:
 				must_brake = true
 				target_v = 0.0
-		if car.delivery and car.dest_house != null and car.is_on_last_lane():
+		if car.dest_house != null and car.is_on_last_lane():
 			if car.dest_house.home_s < limit:
 				limit = car.dest_house.home_s
 				must_brake = true
-				target_v = 0.0
+				target_v = 0.0 if car.delivery else car.speed * 0.40
 
 		car.pace = minf(car.speed, car.pace + tuning.accel * dt)
 		# Smooth kinematic braking when approaching a stopped car, red light, or delivery stop
@@ -812,7 +812,17 @@ func _arrive_home(car) -> void:
 	elif h.level >= 3 or h.is_hub:
 		bonus_points += 2
 	_completed(car)
-	events.append({"type": "arrived", "car_id": car.id, "house_id": h.id, "at": car.lane.point_at(car.s)})
+	events.append({
+		"type": "arrived",
+		"car_id": car.id,
+		"house_id": h.id,
+		"at": car.lane.point_at(car.s),
+		"heading": car.lane.heading_at(car.s),
+		"house_pos": house_center(h),
+		"length": car.length,
+		"type_id": car.type_id,
+		"convoy_id": car.convoy_id,
+	})
 
 
 func _completed(car) -> void:
@@ -1295,6 +1305,16 @@ func _sample(dt: float) -> void:
 
 # --- Building -----------------------------------------------------------------------
 
+## Visible s-range [min_s, max_s] for placing houses so they never sit in offscreen road tails.
+func _lane_visible_range(r: Dictionary, lane) -> Vector2:
+	if r.b == null and float(r.get("offscreen_tail", 0.0)) > 0.0:
+		var vis_span: float = maxf(14.0, float(r.get("expand_s", lane.length)) - float(r.a.half))
+		if lane == r.lane_ab:
+			return Vector2(6.0, maxf(6.0, minf(lane.length - 6.0, vis_span - 4.0)))
+		return Vector2(minf(lane.length - 6.0, maxf(6.0, lane.length - vis_span + 4.0)), lane.length - 6.0)
+	return Vector2(6.0, maxf(6.0, lane.length - 6.0))
+
+
 ## Where a new house dropped at `p` would go: {lane, s}, or {} if there is no room.
 func house_spot(p: Vector2) -> Dictionary:
 	var best := {}
@@ -1302,11 +1322,12 @@ func house_spot(p: Vector2) -> Dictionary:
 	var offset: float = tuning.house_offset()
 	for r in roads:
 		for lane in [r.lane_ab, r.lane_ba]:
+			var vis := _lane_visible_range(r, lane)
 			var s0: float = lane.closest_s(p).s
 			# snap to the nearest free spot along the lane, so aim doesn't need to be exact
 			for delta in [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 4.0, -4.0, 6.0, -6.0, 8.0, -8.0, 10.0, -10.0]:
 				var s: float = s0 + delta
-				if s < 6.0 or s > lane.length - 6.0:
+				if s < vis.x or s > vis.y:
 					continue
 				var pose: Dictionary = lane.pose_at(s)
 				var normal: Vector2 = Geo.right_of(pose.heading)
@@ -1332,9 +1353,10 @@ func scatter_houses(count: int) -> void:
 func _add_random_house() -> bool:
 	var r: Dictionary = roads[rng.randi() % roads.size()]
 	var lane = r.lane_ab if rng.randf() < 0.5 else r.lane_ba
-	if lane.length < 14.0:
+	var vis := _lane_visible_range(r, lane)
+	if vis.y - vis.x < 2.0:
 		return false
-	var s := rng.randf_range(6.0, lane.length - 6.0)
+	var s := rng.randf_range(vis.x, vis.y)
 	var pose: Dictionary = lane.pose_at(s)
 	var p: Vector2 = pose.pos + Geo.right_of(pose.heading) * tuning.house_offset()
 	var spot := house_spot(p)
@@ -1348,9 +1370,10 @@ func can_build_random_house() -> bool:
 	for i in 60:
 		var r: Dictionary = roads[rng.randi() % roads.size()]
 		var lane = r.lane_ab if i % 2 == 0 else r.lane_ba
-		if lane.length < 14.0:
+		var vis := _lane_visible_range(r, lane)
+		if vis.y - vis.x < 2.0:
 			continue
-		var s := rng.randf_range(6.0, lane.length - 6.0)
+		var s := rng.randf_range(vis.x, vis.y)
 		var pose: Dictionary = lane.pose_at(s)
 		var p: Vector2 = pose.pos + Geo.right_of(pose.heading) * tuning.house_offset()
 		if not house_spot(p).is_empty():
@@ -1672,6 +1695,9 @@ func _register_road(a, b, p_a: Vector2, p_b: Vector2, d: Vector2, ab, ba) -> voi
 		"p_b": p_b,
 		"dir": d,
 		"end_dir": d,
+		"expand_pos": p_b,
+		"expand_s": float(cp.length),
+		"offscreen_tail": 0.0,
 		"is_curved": false,
 		"center_path": cp,
 		"center_pts": cp.points,

@@ -67,6 +67,20 @@ func begin_play() -> void:
 	state = State.PLAYING
 	_first_tap_done = false
 	world.spawning_enabled = true
+	# Pre-warm extended off-screen maps so cars are already rolling into view on frame 1
+	if world.time == 0.0 and world.roads.any(func(r): return float(r.get("offscreen_tail", 0.0)) > 0.0):
+		for i in 32:
+			world.advance(0.1)
+		world.time = 0.0
+		world.lives = world.tuning.lives
+		world.overflowed = false
+		world.stats.completed = 0
+		world.arrived_count = 0
+		world.exited_count = 0
+		world.bonus_points = 0
+		world.combo = 1
+		world.combo_timer = 0.0
+		world.drain_events()
 
 
 func pause() -> void:
@@ -200,15 +214,22 @@ func _find_pickup_spot() -> Vector2:
 	var bounds := Rect2(world.intersections[0].pos, Vector2.ZERO)
 	for n in world.intersections:
 		bounds = bounds.expand(n.pos)
+	for h in world.houses:
+		bounds = bounds.expand(world.house_center(h))
 	for r in world.roads:
-		if r.has("center_pts"):
-			for pt in r.center_pts:
-				bounds = bounds.expand(pt)
-		else:
-			bounds = bounds.expand(r.p_b)
-	# Keep pickups well inside camera framing bounds so they are never clipped
-	bounds = bounds.grow(-4.0)
-	if bounds.size.x < 10.0 or bounds.size.y < 10.0:
+		if r.b != null or float(r.get("offscreen_tail", 0.0)) <= 0.0:
+			if r.has("center_pts"):
+				for pt in r.center_pts:
+					bounds = bounds.expand(pt)
+			else:
+				bounds = bounds.expand(r.p_b)
+		elif r.has("center_path"):
+			var vis_end: float = float(r.get("expand_s", 34.0)) * 0.72
+			for i in 5:
+				bounds = bounds.expand(r.center_path.pose(vis_end * float(i) / 4.0).pos)
+	# Keep pickups well inside visible camera framing bounds
+	bounds = bounds.grow(-2.0)
+	if bounds.size.x < 24.0 or bounds.size.y < 24.0:
 		bounds = bounds.grow(10.0)
 	for attempt in 80:
 		var cand := Vector2(

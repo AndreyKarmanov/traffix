@@ -1,15 +1,15 @@
 extends RefCounted
 ## Turns a map description (see data/maps/*.json) into intersections, lanes,
-## roads and houses. Supports straight roads and smooth Bezier curved roads.
+## roads and houses. Supports straight roads, smooth Bezier curves, wavy
+## S-curve avenues, and seamless off-screen road tails.
 ##
 ## Map format:
 ##   nodes:  [{id, pos: [x, y]}]
-##   roads:  [{a, b}]                        road between two nodes, or
-##           [{a, angle, length, bend?}]     road from node `a` out to the map edge
-##                                           (angle/bend in degrees, 0 = east, 90 = south)
-##   houses: [{road, lane: "ab"|"ba", at, residents}]
-##           `lane` is the lane the house's cars depart on, `at` the distance
-##           along that lane from its start.
+##   roads:  [{a, b}]                                           road between two nodes, or
+##           [{a, angle, length, bend?, wave?, offscreen_tail?}] road leaving node `a`
+##                                                              (angle/bend in degrees, 0 = east, 90 = south)
+##   houses: [{road, lane: "ab"|"ba", at | from_a, residents}]
+##           `from_a` measures distance outward from intersection `a`, independent of offscreen_tail.
 
 const Geo = preload("res://sim/geo.gd")
 const Path = preload("res://sim/path.gd")
@@ -18,7 +18,7 @@ const Lane = preload("res://sim/lane.gd")
 const House = preload("res://sim/house.gd")
 
 const MIN_ARM_ANGLE := deg_to_rad(60.0)
-const CURVE_STEPS := 18
+const CURVE_STEPS := 28
 
 
 static func load_file(path: String) -> Dictionary:
@@ -29,17 +29,75 @@ static func load_file(path: String) -> Dictionary:
 	return parsed if parsed is Dictionary else {}
 
 
-## Build a Bezier centerline Path leaving `origin` along `d0`, curving by `bend_deg`.
-static func make_stub_center_path(origin: Vector2, d0: Vector2, length: float, bend_deg: float) -> Dictionary:
-	if absf(bend_deg) > 0.5:
-		var d1 := d0.rotated(deg_to_rad(bend_deg))
-		var ctrl := origin + d0 * (length * 0.52)
-		var p_b := ctrl + d1 * (length * 0.48)
-		var cp = Path.from_bezier(origin, ctrl, p_b, 20)
-		return {"path": cp, "p_b": p_b, "end_dir": d1, "is_curved": true}
-	var p_b_s := origin + d0 * length
-	var sp = Path.from_points([origin, p_b_s])
-	return {"path": sp, "p_b": p_b_s, "end_dir": d0, "is_curved": false}
+## Build a smooth wavy/curved centerline Path leaving `origin` along `d0`.
+## `playable_len` runs to `expand_pos` (where future intersections attach);
+## `offscreen_tail` continues smoothly off-screen so cars never pop in mid-grass.
+static func make_stub_center_path(origin: Vector2, d0: Vector2, playable_len: float, bend_deg: float, wave_amp: float = 0.0, offscreen_tail: float = 0.0) -> Dictionary:
+	var d_start := d0.normalized()
+	var safe_wave := clampf(wave_amp, -playable_len * 0.14, playable_len * 0.14)
+	var is_curved := absf(bend_deg) > 0.5 or absf(safe_wave) > 0.2 or offscreen_tail > 0.5
+
+	if not is_curved:
+		var p_b_s := origin + d_start * playable_len
+		var sp = Path.from_points([origin, p_b_s])
+		return {
+			"path": sp,
+			"p_b": p_b_s,
+			"end_dir": d_start,
+			"expand_pos": p_b_s,
+			"expand_s": sp.length,
+			"offscreen_tail": 0.0,
+			"is_curved": false,
+		}
+
+	var d_end := d_start.rotated(deg_to_rad(bend_deg)).normalized()
+	var ctrl := origin + d_start * (playable_len * 0.52)
+	var expand_pos := (ctrl + d_end * (playable_len * 0.48)) if absf(bend_deg) > 0.5 else (origin + d_start * playable_len)
+
+	var play_pts: Array = []
+	var steps := 20
+	for i in steps + 1:
+		var t := float(i) / float(steps)
+		var base_p: Vector2
+		var base_t: Vector2
+		if absf(bend_deg) > 0.5:
+			base_p = origin.lerp(ctrl, t).lerp(ctrl.lerp(expand_pos, t), t)
+			var raw_t := (ctrl - origin).lerp(expand_pos - ctrl, t)
+			base_t = raw_t.normalized() if raw_t.length_squared() > 0.0001 else d_start
+		else:
+			base_p = origin.lerp(expand_pos, t)
+			base_t = d_start
+		if absf(safe_wave) > 0.2:
+			# sin(TAU*t) * sin(PI*t) has zero value AND zero derivative at t=0 and t=1,
+			# keeping exact tangent continuity at both the intersection and expansion point.
+			var lat := safe_wave * sin(TAU * t) * sin(PI * t)
+			base_p += Geo.right_of(base_t) * lat
+		play_pts.append(base_p)
+
+	var play_path = Path.from_points(play_pts)
+	var expand_s: float = play_path.length
+	var all_pts: Array = play_pts.duplicate()
+
+	if offscreen_tail > 0.5:
+		var tail_d1 := d_end.rotated(deg_to_rad(bend_deg * 0.25)).normalized()
+		var tail_ctrl := expand_pos + d_end * (offscreen_tail * 0.52)
+		var tail_end := tail_ctrl + tail_d1 * (offscreen_tail * 0.48)
+		var tail_steps := 10
+		for i in range(1, tail_steps + 1):
+			var t := float(i) / float(tail_steps)
+			var tp := expand_pos.lerp(tail_ctrl, t).lerp(tail_ctrl.lerp(tail_end, t), t)
+			all_pts.append(tp)
+
+	var full_path = Path.from_points(all_pts)
+	return {
+		"path": full_path,
+		"p_b": all_pts[all_pts.size() - 1],
+		"end_dir": d_end,
+		"expand_pos": expand_pos,
+		"expand_s": expand_s,
+		"offscreen_tail": offscreen_tail,
+		"is_curved": absf(bend_deg) > 0.5 or absf(safe_wave) > 0.2,
+	}
 
 
 ## Resample existing `ab` and `ba` lanes parallel to `center_path`, snapped cleanly to arm endpoints.
@@ -115,6 +173,9 @@ static func build(map: Dictionary, tuning) -> Dictionary:
 		var b = null
 		var p_b: Vector2
 		var end_dir: Vector2 = d
+		var expand_pos: Vector2
+		var expand_s: float
+		var offscreen_tail := 0.0
 		var is_curved := false
 		var center_path
 		if r.has("b"):
@@ -129,15 +190,21 @@ static func build(map: Dictionary, tuning) -> Dictionary:
 			arm_b.in_lane = ab
 			arm_b.out_lane = ba
 			p_b = b.pos
+			expand_pos = p_b
 			center_path = Path.from_points([a.pos, p_b])
+			expand_s = center_path.length
 		else:
 			var bend := float(r.get("bend", 0.0))
-			var info := make_stub_center_path(a.pos, d, float(r.length), bend)
+			var wave := float(r.get("wave", 0.0))
+			offscreen_tail = float(r.get("offscreen_tail", 0.0))
+			var info := make_stub_center_path(a.pos, d, float(r.length), bend, wave, offscreen_tail)
 			center_path = info.path
 			p_b = info.p_b
 			end_dir = info.end_dir
-			is_curved = info.is_curved
-			if is_curved:
+			expand_pos = info.expand_pos
+			expand_s = float(info.expand_s)
+			is_curved = bool(info.is_curved)
+			if is_curved or offscreen_tail > 0.5:
 				ab = Lane.new()
 				ab.id = lanes.size()
 				lanes.append(ab)
@@ -164,6 +231,9 @@ static func build(map: Dictionary, tuning) -> Dictionary:
 			"p_b": p_b,
 			"dir": d,
 			"end_dir": end_dir,
+			"expand_pos": expand_pos,
+			"expand_s": expand_s,
+			"offscreen_tail": offscreen_tail,
 			"is_curved": is_curved,
 			"center_path": center_path,
 			"center_pts": center_path.points,
@@ -175,8 +245,17 @@ static func build(map: Dictionary, tuning) -> Dictionary:
 	for h in map.get("houses", []):
 		var road: Dictionary = roads[int(h.road)]
 		var lane = road.lane_ab if h.lane == "ab" else road.lane_ba
+		var at_s: float
+		if h.has("from_a"):
+			var offset_a: float = float(h.from_a) - float(road.a.half)
+			if h.lane == "ab":
+				at_s = clampf(offset_a, 4.0, lane.length - 4.0)
+			else:
+				at_s = clampf(lane.length - offset_a, 4.0, lane.length - 4.0)
+		else:
+			at_s = float(h.at)
 		var residents := int(h.get("residents", tuning.house_residents))
-		houses.append(House.new(houses.size(), lane, float(h.at), residents))
+		houses.append(House.new(houses.size(), lane, at_s, residents))
 
 	return {"intersections": nodes, "lanes": lanes, "roads": roads, "houses": houses}
 

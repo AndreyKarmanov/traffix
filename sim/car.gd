@@ -69,7 +69,16 @@ func turn_intent() -> int:
 		if node == null or from_arm < 0 or to_arm < 0 or from_arm >= node.arms.size() or to_arm >= node.arms.size():
 			return 0
 		return _arm_turn(node, from_arm, to_arm)
-	if is_on_last_lane() or lane == null or lane.to_node == null:
+	if is_on_last_lane():
+		if dest_house != null and lane != null:
+			var dist: float = dest_house.home_s - s
+			if delivery:
+				if dist >= 0.0 and dist <= 12.0:
+					return 1 if lane.loading_bay else -1
+			elif dist >= 0.0 and dist <= 14.0:
+				return -1 # left blinker as car approaches its house on the left side of home_lane
+		return 0
+	if lane == null or lane.to_node == null:
 		return 0
 	if lane.length - s > 18.0:
 		return 0

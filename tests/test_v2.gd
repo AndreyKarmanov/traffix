@@ -145,8 +145,24 @@ func test_curved_lanes_and_organic_expansion() -> void:
 		var m := CityExpander.initial_map(seed_val)
 		var w = World.new(Tuning.load_default(), seed_val, m)
 		a.eq(w.intersections.size(), 1, "starts with 1 intersection")
-		a.eq(w.houses.size(), 4, "starts with 4 houses")
+		a.eq(w.houses.size(), 5, "starts with 5 houses across wavy roads")
 		a.is_true(w.roads.any(func(r): return r.get("is_curved", false)), "starter seed %d has curved road" % seed_val)
+		# Verify offscreen road tails and multiple houses sharing a road
+		var houses_by_road := {}
+		for r in w.roads:
+			a.is_true(float(r.get("offscreen_tail", 0.0)) > 0.0, "starter stub has offscreen tail")
+			a.is_true(float(r.get("expand_s", 0.0)) < float(r.center_path.length) - 10.0, "expand_s sits well inside offscreen tail")
+		for h in w.houses:
+			for r in w.roads:
+				if h.lane == r.lane_ab or h.lane == r.lane_ba:
+					houses_by_road[r.index] = int(houses_by_road.get(r.index, 0)) + 1
+					var vis: Vector2 = w._lane_visible_range(r, h.lane)
+					a.is_true(h.lane_s >= vis.x - 0.5 and h.lane_s <= vis.y + 0.5, "house %d sits in visible road range" % h.id)
+		var shared := false
+		for k in houses_by_road:
+			if int(houses_by_road[k]) >= 2:
+				shared = true
+		a.is_true(shared, "seed %d has multiple houses sharing a road" % seed_val)
 		var net0 := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
 		a.eq(MapBuilder.validate(net0), [], "starter seed %d validates" % seed_val)
 		# Verify curved lane pose & closest_s continuity
@@ -178,6 +194,57 @@ func test_curved_lanes_and_organic_expansion() -> void:
 			var hc: Vector2 = w.house_center(h)
 			for r in w.roads:
 				a.is_true(w._dist_to_road(hc, r) > w.tuning.box_size * 0.5 + 1.0, "house %d clear of road %d" % [h.id, r.index])
+
+
+func test_house_arrival_emits_driveway_turn_telemetry_and_blinker() -> void:
+	var w = _world({"red_light_limit": 1000.0})
+	var h = w.houses[0]
+	var car = w.new_car([h.home_lane], null, h)
+	car.s = maxf(0.0, h.home_s - 8.0)
+	car.pace = car.speed
+	h.home_lane.insert_car(car)
+	a.eq(car.turn_intent(), -1, "flashes left blinker when approaching house")
+	var saw_decel := false
+	var arrived_ev := {}
+	for i in 180:
+		var prev_p: float = car.pace
+		w.tick(World.STEP)
+		if car.pace < prev_p - 0.05 and not car.done:
+			saw_decel = true
+		for e in w.drain_events():
+			if e.type == "arrived" and e.car_id == car.id:
+				arrived_ev = e
+		if car.done:
+			break
+	a.is_true(car.done, "car arrived at house")
+	a.is_true(saw_decel, "car decelerated smoothly before turning into driveway")
+	for key in ["at", "heading", "house_pos", "length", "type_id", "convoy_id"]:
+		a.is_true(arrived_ev.has(key), "arrived event includes %s" % key)
+
+
+func test_expanding_stub_preserves_cars_in_offscreen_tail() -> void:
+	var m := CityExpander.initial_map(0)
+	var w = World.new(Tuning.load_default(), 0, m)
+	w.spawning_enabled = false
+	# Place one outbound car past expand_s and one inbound car inside the offscreen tail
+	var r0: Dictionary = w.roads[0]
+	var es: float = float(r0.expand_s)
+	var out_car = w.new_car([r0.lane_ab])
+	out_car.s = minf(r0.lane_ab.length - 2.0, es + 8.0)
+	r0.lane_ab.insert_car(out_car)
+	var in_car = w.new_car([r0.lane_ba])
+	in_car.s = 8.0
+	r0.lane_ba.insert_car(in_car)
+	var before_count: int = w.car_count()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	var res := CityExpander.expand(w, rng)
+	a.is_true(res.ok, "expansion succeeded")
+	a.eq(w.car_count(), before_count, "no cars lost during offscreen tail trim")
+	for c in w.all_cars():
+		a.is_true(c.lane != null, "migrated car has valid lane")
+		a.is_true(is_finite(c.s) and c.s >= 0.0 and c.s <= c.lane.length + 0.01, "migrated car s in bounds")
+		a.is_true(c.route_idx >= 0 and c.route_idx < c.route.size() and c.route[c.route_idx] == c.lane, "route index synced with lane")
 
 
 # --- Delivery-driven building upgrades ----------------------------------------

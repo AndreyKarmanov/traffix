@@ -40,20 +40,20 @@ func populate_scenery(world, seed_val: int = 1) -> void:
 	_patches.clear()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val * 31337 + 17
-	var bounds := _world_bounds(world).grow(30.0)
-	for i in 12:
+	var bounds := _world_bounds(world).grow(65.0)
+	for i in 18:
 		_patches.append({
 			"pos": Vector2(rng.randf_range(bounds.position.x, bounds.end.x), rng.randf_range(bounds.position.y, bounds.end.y)),
-			"r": rng.randf_range(12.0, 26.0),
+			"r": rng.randf_range(12.0, 28.0),
 		})
-	for i in 2:
+	for i in 3:
 		for attempt in 20:
 			var p := Vector2(rng.randf_range(bounds.position.x + 8, bounds.end.x - 8), rng.randf_range(bounds.position.y + 8, bounds.end.y - 8))
 			var r := rng.randf_range(6.5, 10.5)
 			if _scenery_clear(world, p, r + 5.5):
 				_ponds.append({"pos": p, "r": r, "angle": rng.randf() * TAU})
 				break
-	for i in 55:
+	for i in 95:
 		var p := Vector2(rng.randf_range(bounds.position.x, bounds.end.x), rng.randf_range(bounds.position.y, bounds.end.y))
 		var r := rng.randf_range(1.6, 2.9)
 		if _scenery_clear(world, p, r + 4.2):
@@ -177,14 +177,30 @@ func _draw_road_ribbon(ci: CanvasItem, pts: PackedVector2Array, width: float, co
 		left.append(p - rgt * hw)
 		right.append(p + rgt * hw)
 	for i in range(n - 1):
-		if pts[i].distance_squared_to(pts[i + 1]) < 0.0004:
-			continue
-		var quad := PackedVector2Array([left[i], right[i], right[i + 1], left[i + 1]])
-		ci.draw_colored_polygon(quad, col)
+		var a := left[i]
+		var b := right[i]
+		var c := right[i + 1]
+		var d := left[i + 1]
+		if absf((b - a).cross(c - a)) > 0.001:
+			ci.draw_colored_polygon(PackedVector2Array([a, b, c]), col)
+		if absf((c - a).cross(d - a)) > 0.001:
+			ci.draw_colored_polygon(PackedVector2Array([a, c, d]), col)
 	if cap_start:
 		ci.draw_circle(pts[0] + shift, hw, col)
 	if cap_end:
 		ci.draw_circle(pts[n - 1] + shift, hw, col)
+
+
+func _with_visual_bleed(r: Dictionary, pts: PackedVector2Array, prog: float) -> PackedVector2Array:
+	if prog < 0.999 or r.b != null or float(r.get("offscreen_tail", 0.0)) <= 0.0 or pts.size() < 2:
+		return pts
+	var out := pts.duplicate()
+	var last_p: Vector2 = pts[pts.size() - 1]
+	var prev_p: Vector2 = pts[pts.size() - 2]
+	var d := (last_p - prev_p).normalized()
+	if d.length_squared() > 0.0001:
+		out.append(last_p + d * 110.0)
+	return out
 
 
 func draw_roads(ci: CanvasItem, world, clock: float) -> void:
@@ -196,7 +212,7 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 	var sh := Vector2(0.4, 0.65)
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
-		var pts := _road_polyline(r, prog)
+		var pts := _with_visual_bleed(r, _road_polyline(r, prog), prog)
 		_draw_road_ribbon(ci, pts, curb_w + 0.3, CURB_SHADOW, r.a != null, r.b != null, sh)
 	for n in world.intersections:
 		ci.draw_circle(n.pos + sh, half * 1.38 + 0.6, CURB_SHADOW)
@@ -204,7 +220,7 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 	# 2. Raised sidewalks / curbs
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
-		var pts := _road_polyline(r, prog)
+		var pts := _with_visual_bleed(r, _road_polyline(r, prog), prog)
 		_draw_road_ribbon(ci, pts, curb_w, CURB, r.a != null, r.b != null)
 	for n in world.intersections:
 		var col := Color("e6c8a8") if n.historic else CURB
@@ -213,7 +229,7 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 	# 3. Asphalt surface + Express Lane / Loading Bay cues
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
-		var pts := _road_polyline(r, prog)
+		var pts := _with_visual_bleed(r, _road_polyline(r, prog), prog)
 		_draw_road_ribbon(ci, pts, box, ASPHALT, r.a != null, r.b != null)
 		if r.lane_ab.speed_mult > 1.0:
 			_draw_express_accents(ci, r, box, prog, clock)
@@ -242,6 +258,15 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 						var p1: Vector2 = cp.pose(minf(dist + 1.7, s_to)).pos
 						ci.draw_line(p0, p1, LANE_LINE, 0.28)
 						dist += 3.2
+					# Continue dashed centerline seamlessly along visual offscreen road bleed
+					if r.b == null and prog >= 0.999 and float(r.get("offscreen_tail", 0.0)) > 0.0 and cp.points.size() >= 2:
+						var lp: Vector2 = cp.points[cp.points.size() - 1]
+						var pp: Vector2 = cp.points[cp.points.size() - 2]
+						var td := (lp - pp).normalized()
+						var ext := maxf(0.0, dist - s_to)
+						while ext < 108.0:
+							ci.draw_line(lp + td * ext, lp + td * minf(ext + 1.7, 108.0), LANE_LINE, 0.28)
+							ext += 3.2
 		else:
 			var d: Vector2 = r.dir
 			var p_b: Vector2 = r.p_a.lerp(r.p_b, prog)
@@ -257,15 +282,26 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 					dist += 3.2
 
 		if r.b == null and prog >= 0.99:
-			var ed: Vector2 = r.get("end_dir", r.dir)
-			var side := Geo.right_of(ed) * (half + 0.45)
+			var is_extended: bool = float(r.get("offscreen_tail", 0.0)) > 0.0
 			var is_freight: bool = r.lane_ba.freight_corridor
-			var edge_col := Color("f08a24") if is_freight else Color("d8ddd0")
-			ci.draw_line(r.p_b - side, r.p_b + side, edge_col, 0.65)
-			if is_freight:
+			if not is_extended:
+				var ed: Vector2 = r.get("end_dir", r.dir)
+				var side := Geo.right_of(ed) * (half + 0.45)
+				var edge_col := Color("f08a24") if is_freight else Color("d8ddd0")
+				ci.draw_line(r.p_b - side, r.p_b + side, edge_col, 0.65)
+				if is_freight:
+					var pulse := 0.65 + 0.35 * sin(clock * 5.0)
+					ci.draw_line(r.p_b - ed * 2.4 - side * 0.5, r.p_b - ed * 0.8, Color("ffaa33", pulse), 0.5)
+					ci.draw_line(r.p_b - ed * 2.4 + side * 0.5, r.p_b - ed * 0.8, Color("ffaa33", pulse), 0.5)
+			elif is_freight and r.has("center_path"):
 				var pulse := 0.65 + 0.35 * sin(clock * 5.0)
-				ci.draw_line(r.p_b - ed * 2.4 - side * 0.5, r.p_b - ed * 0.8, Color("ffaa33", pulse), 0.5)
-				ci.draw_line(r.p_b - ed * 2.4 + side * 0.5, r.p_b - ed * 0.8, Color("ffaa33", pulse), 0.5)
+				var es: float = float(r.get("expand_s", r.center_path.length))
+				for frac in [0.68, 0.50]:
+					var pose: Dictionary = r.center_path.pose(es * frac)
+					var inward: Vector2 = -pose.heading
+					var side := Geo.right_of(inward) * (half * 0.52)
+					ci.draw_line(pose.pos - inward * 1.1 - side, pose.pos + inward * 0.9, Color("ffaa33", pulse), 0.52)
+					ci.draw_line(pose.pos - inward * 1.1 + side, pose.pos + inward * 0.9, Color("ffaa33", pulse), 0.52)
 
 	# 5. Zebra crosswalks cleanly behind intersection stop bars
 	for n in world.intersections:
@@ -301,7 +337,7 @@ func _draw_express_accents(ci: CanvasItem, r: Dictionary, box: float, prog: floa
 	var col := Color(0.16, 0.63, 0.6, 0.55 + 0.2 * sin(clock * 4.5))
 	var left_pts := PackedVector2Array()
 	var right_pts := PackedVector2Array()
-	var steps := 14
+	var steps := 22
 	for i in steps + 1:
 		var s := lerpf(3.4, maxf(3.4, max_s - (3.4 if r.b != null else 0.4)), float(i) / float(steps))
 		var pose: Dictionary = cp.pose(s)
@@ -380,8 +416,9 @@ func _draw_house_at(ci: CanvasItem, c: Vector2, t: Vector2, roof: Color, h, offs
 	var frame := Transform2D(t * HOUSE_SCALE, Geo.right_of(t) * HOUSE_SCALE, c)
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 	ci.draw_set_transform_matrix(base * frame)
-	# Driveway apron joining road curb
-	ci.draw_rect(Rect2(-0.85, -3.5, 1.7, 1.6), Color(0.82, 0.8, 0.74))
+	# Driveway apron joining cleanly into road curb
+	ci.draw_rect(Rect2(-1.1, -3.7, 2.2, 1.9), Color(0.84, 0.82, 0.76))
+	ci.draw_rect(Rect2(-0.82, -3.7, 1.64, 1.8), Color(0.75, 0.73, 0.67))
 	# Drop shadow
 	ci.draw_rect(Rect2(-1.9, -1.7, 4.5, 4.5), Color(0.12, 0.16, 0.12, 0.2))
 	# Walls + muted dual-tone pitched roof
@@ -407,7 +444,8 @@ func _draw_shop_lv2(ci: CanvasItem, c: Vector2, t: Vector2, h, offset: Vector2, 
 	var frame := Transform2D(t * 1.38, Geo.right_of(t) * 1.38, c)
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 	ci.draw_set_transform_matrix(base * frame)
-	ci.draw_rect(Rect2(-0.95, -3.5, 1.9, 1.6), Color("dad6cc"))
+	ci.draw_rect(Rect2(-1.18, -3.7, 2.36, 1.9), Color("dfd9cf"))
+	ci.draw_rect(Rect2(-0.9, -3.7, 1.8, 1.8), Color("cfcac0"))
 	ci.draw_rect(Rect2(-2.05, -1.75, 4.75, 4.6), Color(0.12, 0.14, 0.16, 0.22))
 	ci.draw_rect(Rect2(-2.4, -2.2, 4.8, 4.4), Color("f7f3ea"))
 	ci.draw_rect(Rect2(-2.05, -1.85, 4.1, 3.7), Color("a8744f"))

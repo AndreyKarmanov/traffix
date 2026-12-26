@@ -7,7 +7,6 @@ const Run = preload("res://sim/run.gd")
 const World = preload("res://sim/world.gd")
 const Tuning = preload("res://sim/tuning.gd")
 const CityExpander = preload("res://sim/city_expander.gd")
-const MapBuilder = preload("res://sim/map_builder.gd")
 const WorldView = preload("res://render/world_view.gd")
 const UiView = preload("res://render/ui_view.gd")
 
@@ -37,21 +36,27 @@ func _setup_stage(idx: int) -> void:
 	tuning.red_light_limit = 1000.0
 	tuning.max_backlog = 100
 	match idx:
-		0: # Curved starter intersection with 3-bulb corner traffic lights & muted roofs
-			_run = Run.new(tuning, 0) # variant 0: Meadow Curve
+		0: # Riverbend Boulevard: wavy S-curve roads extending off-screen, multiple houses, car turning into driveway
+			_run = Run.new(tuning, 0)
 			_run.begin_play()
-			for i in 160:
+			for i in 120:
 				_run.advance(0.05)
-		1: # Y-fork organic layout mid-clearing (amber + red all-red hold)
-			_run = Run.new(tuning, 2) # variant 2: Willow Fork
+			# Force a visible car turning into house 0's driveway right as the screenshot captures
+			var h = _run.world.houses[0]
+			var arriving = _run.world.new_car([h.home_lane], null, h)
+			arriving.s = maxf(0.0, h.home_s - 0.15)
+			arriving.pace = arriving.speed * 0.4
+			h.home_lane.insert_car(arriving)
+		1: # Hillside Y-Fork extending off-screen, mid-clearing
+			_run = Run.new(tuning, 1)
 			_run.begin_play()
-			for i in 130:
+			for i in 100:
 				_run.advance(0.05)
 			_run.world.tap_light(0)
 			for i in 3:
 				_run.world.tick(World.STEP)
-		2: # Expanded organic curved town with Express Lane, Slip Lane, Siren Preempt, Lv2 Shop & Lv3 Hub
-			_run = Run.new(tuning, 0)
+		2: # Diagonal Crossroads expanded to 3 nodes with wavy roads, multiple houses, Lv2/Lv3 & upgrades
+			_run = Run.new(tuning, 2)
 			_run.begin_play()
 			var rng := RandomNumberGenerator.new()
 			rng.seed = 42
@@ -71,9 +76,12 @@ func _setup_stage(idx: int) -> void:
 				_run.world.houses[2].is_hub = true
 			for i in 180:
 				_run.world.tick(World.STEP)
-		3: # On-map upgrade pickups (normal + bargain) & active curses
-			_run = Run.new(tuning, 14, MapBuilder.load_file("res://data/maps/town.json"))
+		3: # Coastal T-Boulevard expanded with on-map pickups & curses (including visible freight chevrons)
+			_run = Run.new(tuning, 3)
 			_run.begin_play()
+			var rng := RandomNumberGenerator.new()
+			rng.seed = 99
+			CityExpander.expand(_run.world, rng)
 			_run.world.apply_curse("grand_opening")
 			_run.world.apply_curse("crossed_wires")
 			_run.world.apply_curse("historic_square")
@@ -87,13 +95,13 @@ func _setup_stage(idx: int) -> void:
 			for i in 220:
 				_run.world.tick(World.STEP)
 		4: # New two-tone split Bargain Draft UI with LATER button
-			_run = Run.new(tuning, 15)
+			_run = Run.new(tuning, 0)
 			_run.begin_play()
 			_run.wave = 3
 			_run._spawn_pickup(true)
 			_run.tap_pickup(_run.pickups[0].pos)
 		5: # High combo HUD + pickup + clutch sparks + explosion shockwave
-			_run = Run.new(tuning, 16)
+			_run = Run.new(tuning, 0)
 			_run.begin_play()
 			_run.world.combo = 6
 			_run.world.combo_timer = 5.0
@@ -120,7 +128,7 @@ func _process(_delta: float) -> void:
 		var names := [
 			"01_curved_start_3bulb.png",
 			"02_y_fork_lights.png",
-			"03_expanded_town_upgrades.png",
+			"03_diagonal_and_expanded.png",
 			"04_pickups_and_curses.png",
 			"05_split_bargain_draft.png",
 			"06_combo_and_fx.png",

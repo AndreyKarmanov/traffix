@@ -19,6 +19,7 @@ var world:
 	set(value):
 		world = value
 		_particles.clear()
+		_cars.clear()
 		if world != null:
 			_env.populate_scenery(world, world.rng.seed)
 			_compute_bounds(true)
@@ -62,13 +63,25 @@ func _compute_bounds(snap: bool = false) -> void:
 	var rect := Rect2(world.intersections[0].pos, Vector2.ZERO)
 	for n in world.intersections:
 		rect = rect.expand(n.pos)
+	for h in world.houses:
+		var hc := Geometry.house_center(h, world.tuning)
+		rect = rect.expand(hc + Vector2(-5.5, -5.5)).expand(hc + Vector2(5.5, 5.5))
 	for r in world.roads:
-		if r.has("center_pts"):
-			for pt in r.center_pts:
-				rect = rect.expand(pt)
-		else:
-			rect = rect.expand(r.p_b)
-	rect = rect.grow(MARGIN)
+		if r.b != null or float(r.get("offscreen_tail", 0.0)) <= 0.0:
+			if r.has("center_pts"):
+				for pt in r.center_pts:
+					rect = rect.expand(pt)
+			else:
+				rect = rect.expand(r.p_b)
+		elif r.has("center_path"):
+			var vis_end: float = float(r.get("expand_s", 34.0)) * 0.74
+			for i in 6:
+				rect = rect.expand(r.center_path.pose(vis_end * float(i) / 5.0).pos)
+	# Ensure comfortable playable framing while keeping extended road tails off-screen
+	var c := rect.get_center()
+	var w := maxf(rect.size.x, 56.0)
+	var h := maxf(rect.size.y, 68.0)
+	rect = Rect2(c - Vector2(w, h) * 0.5, Vector2(w, h)).grow(MARGIN)
 	if snap:
 		_cam.snap_to(rect)
 	else:
@@ -84,6 +97,8 @@ func target_pos(kind: String, id: int) -> Vector2:
 		"road":
 			var r = world.roads[id]
 			if r.has("center_path"):
+				if r.b == null and float(r.get("offscreen_tail", 0.0)) > 0.0:
+					return r.center_path.pose(float(r.get("expand_s", r.center_path.length)) * 0.45).pos
 				return r.center_path.pose(r.center_path.length * 0.5).pos
 			return (r.p_a + r.p_b) / 2.0
 	return Vector2.ZERO
@@ -123,6 +138,7 @@ func _process(delta: float) -> void:
 	_cam.update(delta, area)
 	_env.update(delta)
 	_particles.update(delta)
+	_cars.update(delta)
 	_clock += delta
 
 	# Gentle impatience steam puffs from long-waiting cars
@@ -146,8 +162,10 @@ func _process(delta: float) -> void:
 				_cam.add_hit_stop(0.03)
 				if sfx != null:
 					sfx.play_explosion()
-			"exited", "arrived":
+			"exited":
 				pass
+			"arrived":
+				_cars.spawn_parking_car(e)
 			"flow_pass":
 				var c: int = int(e.get("combo", 1))
 				if sfx != null:
