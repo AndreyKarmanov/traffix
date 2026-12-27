@@ -29,6 +29,7 @@ var wait_time := 0.0 # continuous time spent stopped
 var stopped := false
 var pace := 0.0 # current speed; builds up towards `speed` after a stop
 var prev_pace := 0.0 # previous tick speed for squash/stretch telemetry
+var launch_delay := 0.0 # brief domino reaction ripple before moving behind a departing leader
 var braking := false # true when stopped or decelerating noticeably
 var spawn_age := 0.0 # seconds since placed on map (for driveway pull-out animation)
 var prev_pos := Vector2.ZERO # previous tick body centre for 120Hz interpolation

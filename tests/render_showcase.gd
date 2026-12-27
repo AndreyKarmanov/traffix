@@ -45,7 +45,7 @@ func _setup_stage(idx: int) -> void:
 						h.parked.append({"color_idx": k + 1, "type_id": "car", "speed": 8.0, "length": 3.4})
 			for i in 120:
 				_run.advance(0.05)
-		1: # Riverbend Boulevard: ALL 5 real-world road markings clearly visible on one tight frame!
+		1: # Riverbend Boulevard: ALL 5 real-world road markings (dark highway Express Lane + lane-centered Slip Lane arrow!)
 			_run = Run.new(tuning, 0)
 			_run.begin_play()
 			_run.mark_first_tap()
@@ -122,6 +122,9 @@ func _setup_stage(idx: int) -> void:
 	view.world = _run.world
 	view.wave = _run.wave
 	view.pickups = _run.pickups
+	if idx == 5:
+		view._particles.spawn_wait_ring(Vector2(-9.0, -16.0), Color("e8a838"), false)
+		view._particles.spawn_wait_ring(Vector2(1.5, 4.0), Color("e05a4f"), true)
 	view._env.update(2.0) # finish road growth animations so settled layout is visible
 	ui.setup(_run, view, self, 120, null)
 	view.show_first_tap_hint = false

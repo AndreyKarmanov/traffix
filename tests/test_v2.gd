@@ -692,3 +692,90 @@ func test_multi_wave_soak_run() -> void:
 	a.is_true(r.wave >= 2, "progressed across waves during soak")
 	a.is_true(r.world.intersections.size() >= 2 and r.world.intersections.size() <= 4, "town expanded within cap during soak")
 	a.is_true(r.world.stats.completed >= 18, "cars completed cleanly")
+
+
+# --- v2.4: Anti-phasing, Express Lane smooth braking & yellow commitment ------
+
+func test_pileup_never_phases_on_rapid_light_flips() -> void:
+	var w = _world({"red_light_limit": 1000.0, "car_spacing": 4.6, "car_length": 3.4, "clearance_time": 0.15})
+	w.tap_light(0) # N/S red
+	_run(w, 0.5)
+	var lane = w.intersections[0].arms[N].in_lane
+	var cur_s: float = lane.length
+	for i in 5:
+		var c = _put(w, 0, N, S, cur_s)
+		if i == 1:
+			w._apply_type(c, {"id": "truck", "speed": 0.72, "length": 1.5})
+		elif i == 3:
+			w._apply_type(c, {"id": "fast", "speed": 1.45, "length": 1.0})
+		cur_s -= c.gap_behind + 0.5
+	_run(w, 2.0)
+	a.eq(lane.cars.size(), 5, "all 5 cars queued behind red light")
+	# Rapidly flip light while pile-up discharges across lane -> box -> next_lane
+	for step in 480:
+		if step == 0 or step == 50 or step == 105 or step == 155 or step == 210 or step == 260:
+			w.tap_light(0)
+		w.tick(World.STEP)
+		for l in w.lanes:
+			for i in range(l.cars.size() - 1):
+				var front = l.cars[i]
+				var back = l.cars[i + 1]
+				var min_gap: float = front.length * 0.92
+				a.is_true(front.s - back.s >= min_gap, "lane %d cars %d/%d never phase (gap=%.2f < %.2f)" % [l.id, front.id, back.id, front.s - back.s, min_gap])
+		var bc: Array = w.intersections[0].box_cars
+		for i in bc.size():
+			for j in range(i + 1, bc.size()):
+				if bc[i].from_arm == bc[j].from_arm:
+					var f_c = bc[i] if bc[i].s >= bc[j].s else bc[j]
+					var b_c = bc[j] if bc[i].s >= bc[j].s else bc[i]
+					a.is_true(f_c.s - b_c.s >= f_c.length * 0.92, "same-arm box cars never phase (gap=%.2f)" % (f_c.s - b_c.s))
+
+
+func test_express_lane_brakes_smoothly_without_instant_snap() -> void:
+	var w = _world({"red_light_limit": 1000.0, "decel": 20.0})
+	a.is_true(w.apply_card("fast_road", 0)) # N road = 1.5x Express Lane
+	w.tap_light(0) # N/S red
+	_run(w, 0.5)
+	var lane = w.intersections[0].arms[N].in_lane
+	var car = _put(w, 0, N, S, 0.0)
+	car.speed = w.tuning.car_speed * 1.45
+	car.pace = car.speed
+	var first_brake_dist := -1.0
+	var max_drop := 0.0
+	var prev_p: float = car.pace
+	for i in 400:
+		w.tick(World.STEP)
+		var drop: float = prev_p - car.pace
+		if drop > max_drop:
+			max_drop = drop
+		if first_brake_dist < 0.0 and car.pace < car.speed - 0.1:
+			first_brake_dist = lane.length - car.s
+		prev_p = car.pace
+		a.is_true(car.s <= lane.length + 0.001, "express car never overshoots stop line")
+		if car.stopped and car.pace == 0.0:
+			break
+	a.is_true(first_brake_dist > 7.0, "express car begins braking early (dist=%.2f)" % first_brake_dist)
+	a.is_true(max_drop < car.speed * 0.15, "no single-frame instant snap stop (max_drop=%.2f)" % max_drop)
+	a.near(car.s, lane.length, 0.08, "stopped cleanly at exact line")
+
+
+func test_yellow_commitment_glides_through_clearing_safely() -> void:
+	var w = _world({"red_light_limit": 1000.0, "clearance_time": 0.45, "decel": 20.0})
+	var n = w.intersections[0]
+	var lane = n.arms[N].in_lane
+	var car = _put(w, 0, N, S, lane.length - 1.6)
+	car.pace = car.speed
+	# Put a waiting cross-traffic car on the East arm
+	var cross_car = _put(w, 0, E, W, n.arms[E].in_lane.length)
+	cross_car.wait_time = 2.0
+	# Flip light to CLEARING (amber on N/S) while car is past point of no return
+	w.tap_light(0)
+	a.eq(n.light.state, TrafficLight.State.CLEARING)
+	var entered_box := false
+	for i in 40:
+		w.tick(World.STEP)
+		if car.place == car.Place.BOX:
+			entered_box = true
+			a.eq(cross_car.place, cross_car.Place.LANE, "cross car held back while committed car clears")
+			break
+	a.is_true(entered_box, "committed car past point of no return glided through yellow")

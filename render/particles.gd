@@ -54,6 +54,28 @@ func spawn_honk_wave(pos: Vector2) -> void:
 	_rings.append({"pos": pos + Vector2(0, -1.8), "age": 0.0, "life": 0.45, "r0": 1.0, "r1": 4.2, "w": 0.35, "col": Color("ffd23f")})
 
 
+func spawn_wait_ring(pos: Vector2, col: Color, urgent_double: bool = false) -> void:
+	_rings.append({
+		"pos": pos,
+		"age": 0.0,
+		"life": 0.68 if urgent_double else 0.80,
+		"r0": 1.6,
+		"r1": 7.4 if urgent_double else 6.0,
+		"w": 0.60 if urgent_double else 0.46,
+		"col": col,
+	})
+	if urgent_double:
+		_rings.append({
+			"pos": pos,
+			"age": -0.14,
+			"life": 0.60,
+			"r0": 1.1,
+			"r1": 5.6,
+			"w": 0.42,
+			"col": col,
+		})
+
+
 func spawn_explosion(pos: Vector2) -> void:
 	_scorches.append({"pos": pos, "age": 0.0, "life": 10.0, "r": 2.9})
 	_rings.append({"pos": pos, "age": 0.0, "life": 0.55, "r0": 1.0, "r1": 7.6, "w": 0.65, "col": Color("e8834a")})
@@ -120,6 +142,8 @@ func draw_scorches(ci: CanvasItem) -> void:
 
 func draw_particles(ci: CanvasItem) -> void:
 	for r in _rings:
+		if r.age < 0.0:
+			continue
 		var k: float = r.age / r.life
 		var rad: float = lerpf(r.r0, r.r1, 1.0 - pow(1.0 - k, 2.5))
 		var col: Color = r.col

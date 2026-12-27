@@ -21,6 +21,7 @@ var world:
 		_particles.clear()
 		_cars.clear()
 		_bulb_glow.clear()
+		_wait_ring_cd.clear()
 		if world != null:
 			_env.populate_scenery(world, world.rng.seed)
 			_compute_bounds(true)
@@ -42,6 +43,7 @@ var _env := EnvironmentRenderer.new()
 var _cars := CarRenderer.new()
 var _particles := Particles.new()
 var _bulb_glow: Dictionary = {} # "node:arm" -> Vector3(red, amber, green) smooth LED glow
+var _wait_ring_cd: Dictionary = {} # car.id -> seconds until next expanding notification ring
 var _font: Font
 var _clock := 0.0
 var _steam_timer := 0.0
@@ -160,13 +162,35 @@ func _process(delta: float) -> void:
 			else:
 				_bulb_glow[key] = (_bulb_glow[key] as Vector3).lerp(tgt, fade_k)
 
-	# Gentle impatience steam puffs from long-waiting cars
+	# Expanding waiting-car notification rings starting at ~70% patience (zero temp array allocs!)
+	for lane in world.lanes:
+		var bonus: float = lane.to_node.patience if lane.to_node != null else 0.0
+		var lim: float = maxf(world.wait_limit(bonus), 0.1)
+		for car in lane.cars:
+			if car.stopped and not car.urgent and not car.delivery and not car.crashed:
+				var ratio: float = car.wait_time / lim
+				if ratio >= 0.70:
+					var cd := float(_wait_ring_cd.get(car.id, 0.0)) - delta
+					if cd <= 0.0:
+						var is_crit := ratio >= 0.85
+						_particles.spawn_wait_ring(Geometry.car_pose(car, world.tuning).pos, CORAL if is_crit else GOLD, is_crit)
+						cd = 0.72 if is_crit else 1.15
+					_wait_ring_cd[car.id] = cd
+				elif _wait_ring_cd.has(car.id):
+					_wait_ring_cd.erase(car.id)
+			elif _wait_ring_cd.has(car.id):
+				_wait_ring_cd.erase(car.id)
+
+	# Gentle impatience steam puffs from long-waiting cars (direct loop, zero alloc!)
 	_steam_timer -= delta
 	if _steam_timer <= 0.0:
 		_steam_timer = 0.28
-		for car in world.all_cars():
-			if car.stopped and not car.urgent and not car.delivery and car.wait_time > world.wait_limit() * 0.72:
-				_particles.spawn_steam(Geometry.car_pose(car, world.tuning).pos + Vector2(0, -1.2))
+		for lane in world.lanes:
+			var bonus: float = lane.to_node.patience if lane.to_node != null else 0.0
+			var thresh: float = world.wait_limit(bonus) * 0.72
+			for car in lane.cars:
+				if car.stopped and not car.urgent and not car.delivery and car.wait_time > thresh:
+					_particles.spawn_steam(Geometry.car_pose(car, world.tuning).pos + Vector2(0, -1.2))
 
 	for e in world.drain_events():
 		match e.type:
@@ -302,9 +326,6 @@ func _draw() -> void:
 	# Upright miniature 3-bulb corner traffic lights drawn crisp above road edges
 	for n in world.intersections:
 		_draw_signal_fixtures(n)
-	# Calm progressive urgency arcs & queue badges
-	for n in world.intersections:
-		_draw_signal_urgency(n)
 	# Persistent on-map upgrade pickups
 	_draw_pickups()
 	if show_first_tap_hint and not world.intersections.is_empty():
@@ -417,21 +438,26 @@ func _draw_signal_bars(n) -> void:
 		var b: Vector2 = arm.in_point - side * bar_half
 		draw_line(a, b, col, 0.66 if not is_green else 0.5)
 
-		# Slip Lane (right_on_red): real-world painted straight + curved right-turn arrow behind crosswalk
-		if n.right_on_red and arm.one_way == 0:
-			var p_tail: Vector2 = arm.in_point + arm.dir * 6.5
-			var p_mid: Vector2 = arm.in_point + arm.dir * 4.8
-			var p_tip: Vector2 = arm.in_point + arm.dir * 3.6
-			var p_rt: Vector2 = p_mid + side * 1.12 - arm.dir * 0.45
-			var acol := Color(0.95, 1.0, 0.96, 0.86)
-			draw_line(p_tail, p_tip, acol, 0.30)
-			# Straight arrow head
-			draw_line(p_tip, p_tip + arm.dir * 0.62 - side * 0.42, acol, 0.26)
-			draw_line(p_tip, p_tip + arm.dir * 0.62 + side * 0.42, acol, 0.26)
+		# Slip Lane (right_on_red): sampled dead-center on the actual incoming lane (follows curves!)
+		if n.right_on_red and arm.one_way == 0 and arm.in_lane != null and arm.in_lane.length >= 4.0:
+			var in_l = arm.in_lane
+			var p_tail: Dictionary = in_l.pose_at(maxf(0.0, in_l.length - 6.4))
+			var p_mid: Dictionary = in_l.pose_at(maxf(0.2, in_l.length - 4.7))
+			var p_tip: Dictionary = in_l.pose_at(maxf(0.5, in_l.length - 3.4))
+			var fwd: Vector2 = p_tip.heading
+			var rt_mid: Vector2 = Geo.right_of(p_mid.heading)
+			var p_rt: Vector2 = p_mid.pos + rt_mid * 1.10 + p_mid.heading * 0.45
+			var acol := Color(0.95, 1.0, 0.96, 0.88)
+			draw_line(p_tail.pos, p_mid.pos, acol, 0.30)
+			draw_line(p_mid.pos, p_tip.pos, acol, 0.30)
+			# Straight arrow head aligned to lane heading
+			var tip_r: Vector2 = Geo.right_of(fwd)
+			draw_line(p_tip.pos, p_tip.pos - fwd * 0.62 - tip_r * 0.42, acol, 0.26)
+			draw_line(p_tip.pos, p_tip.pos - fwd * 0.62 + tip_r * 0.42, acol, 0.26)
 			# Right-turn branch arrow
-			draw_line(p_mid, p_rt, MINT.lightened(0.18), 0.30)
-			var rd := (p_rt - p_mid).normalized()
-			var rn := Geo.right_of(rd)
+			draw_line(p_mid.pos, p_rt, MINT.lightened(0.18), 0.30)
+			var rd: Vector2 = (p_rt - p_mid.pos).normalized()
+			var rn: Vector2 = Geo.right_of(rd)
 			draw_line(p_rt, p_rt - rd * 0.52 + rn * 0.36, MINT.lightened(0.18), 0.24)
 			draw_line(p_rt, p_rt - rd * 0.52 - rn * 0.36, MINT.lightened(0.18), 0.24)
 
@@ -573,13 +599,12 @@ func _draw_pickups() -> void:
 		var pos: Vector2 = p.pos + Vector2(0, bob)
 		var bargain: bool = bool(p.get("bargain", false))
 		var rim_col := CORAL if bargain else MINT
-		var pulse := 0.5 + 0.5 * sin(_clock * 4.5 + float(p.get("id", 0)))
 		var pop := clampf(age / 0.25, 0.25, 1.0)
 		var r := 3.0 * pop
 		# Ground shadow stays on meadow
 		draw_circle(p.pos + Vector2(0.25, 0.8), 2.5 * pop, Color(0, 0, 0, 0.2))
-		# Soft breathing halo
-		draw_circle(pos, r + 1.1 + pulse * 0.9, Color(GOLD, 0.22 + 0.14 * pulse))
+		# Single clean soft halo (no distracting pulsing double rings)
+		draw_circle(pos, r + 1.05, Color(GOLD, 0.22))
 		# Outer rim + cream disc
 		draw_circle(pos, r + 0.38, INK)
 		draw_circle(pos, r, rim_col)

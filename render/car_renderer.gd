@@ -24,6 +24,7 @@ const PULL_OUT_DIST := 5.4
 
 var _vis_squash: Dictionary = {} # car.id -> smoothed sx
 var _parking_cars: Array = [] # active driveway turn-in animations
+var _bevel_cache: Dictionary = {} # quantized (hl, hw) -> PackedVector2Array
 
 
 func clear() -> void:
@@ -67,16 +68,19 @@ func spawn_parking_car(e: Dictionary) -> void:
 
 func draw_cars(ci: CanvasItem, world, clock: float, offset: Vector2, ppu: float) -> void:
 	var alpha: float = world.interp_alpha()
-	var seen := {}
-	for car in world.all_cars():
-		seen[car.id] = true
-		_draw_one(ci, car, world, clock, offset, ppu, alpha)
+	var seen_count := 0
+	for lane in world.lanes:
+		for car in lane.cars:
+			seen_count += 1
+			_draw_one(ci, car, world, clock, offset, ppu, alpha)
+	for n in world.intersections:
+		for car in n.box_cars:
+			seen_count += 1
+			_draw_one(ci, car, world, clock, offset, ppu, alpha)
 	for p in _parking_cars:
 		_draw_parking_one(ci, p, clock, offset, ppu)
-	if _vis_squash.size() > seen.size() + 30:
-		for k in _vis_squash.keys():
-			if not seen.has(k):
-				_vis_squash.erase(k)
+	if _vis_squash.size() > seen_count + 40:
+		_vis_squash.clear()
 
 
 func _draw_parking_one(ci: CanvasItem, p: Dictionary, clock: float, offset: Vector2, ppu: float) -> void:
@@ -328,9 +332,15 @@ func _draw_mini_ring(ci: CanvasItem, c: Vector2, r: float, k: float, col: Color,
 
 
 func _bevel(hl: float, hw: float, c: float) -> PackedVector2Array:
-	return PackedVector2Array([
+	var key := (int(round(hl * 20.0)) * 10000) + (int(round(hw * 20.0)) * 10) + int(round(c * 10.0))
+	if _bevel_cache.has(key):
+		return _bevel_cache[key]
+	var poly := PackedVector2Array([
 		Vector2(-hl + c, -hw), Vector2(hl - c, -hw),
 		Vector2(hl, -hw + c), Vector2(hl, hw - c),
 		Vector2(hl - c, hw), Vector2(-hl + c, hw),
 		Vector2(-hl, hw - c), Vector2(-hl, -hw + c),
 	])
+	if _bevel_cache.size() < 64:
+		_bevel_cache[key] = poly
+	return poly

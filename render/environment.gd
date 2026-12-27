@@ -13,8 +13,11 @@ const GRASS_PATCH := Color("d4e0c4")
 const CURB := Color("ebe7dc")
 const CURB_SHADOW := Color(0.14, 0.18, 0.14, 0.18)
 const ASPHALT := Color("515763")
+const ASPHALT_EXPRESS := Color("373d47") # fresh dark highway tarmac for Express Lanes
 const ASPHALT_DARK := Color("454b56")
 const LANE_LINE := Color(0.95, 0.94, 0.9, 0.52)
+const LANE_LINE_EXPRESS := Color(0.96, 0.97, 0.99, 0.72)
+const CURB_NARROW := Color("efe9db")
 const POND := Color("88c5d9")
 const POND_RIM := Color("c6dfb9")
 const WALLS := Color("f4f1e8")
@@ -33,12 +36,16 @@ var _trees: Array = [] # {pos, r, shade}
 var _ponds: Array = [] # {pos, r, angle}
 var _patches: Array = [] # {pos, r}
 var _road_anim: Dictionary = {} # road_index -> progress 0..1
+var _road_mesh: ArrayMesh = null
+var _road_cache_key := ""
 
 
 func populate_scenery(world, seed_val: int = 1) -> void:
 	_trees.clear()
 	_ponds.clear()
 	_patches.clear()
+	_road_mesh = null
+	_road_cache_key = ""
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val * 31337 + 17
 	var bounds := _world_bounds(world).grow(65.0)
@@ -211,23 +218,106 @@ func _with_visual_bleed(r: Dictionary, pts: PackedVector2Array, prog: float) -> 
 	return out
 
 
-func draw_roads(ci: CanvasItem, world, clock: float) -> void:
+func _road_key(world) -> String:
+	var parts := PackedStringArray([str(world.roads.size()), str(world.intersections.size()), str(world.tuning.box_size)])
+	for r in world.roads:
+		parts.append("%d%d%d%d" % [
+			1 if r.b != null else 0,
+			1 if r.lane_ab.speed_mult > 1.0 else 0,
+			1 if r.lane_ba.one_way_closed else 0,
+			1 if bool(r.get("narrow", false)) else 0,
+		])
+	for n in world.intersections:
+		parts.append("%d%d" % [n.arms.size(), 1 if n.historic else 0])
+	return "|".join(parts)
+
+
+func _append_tri(verts: PackedVector2Array, cols: PackedColorArray, a: Vector2, b: Vector2, c: Vector2, col: Color) -> void:
+	verts.append(a)
+	verts.append(b)
+	verts.append(c)
+	cols.append(col)
+	cols.append(col)
+	cols.append(col)
+
+
+func _append_disc(verts: PackedVector2Array, cols: PackedColorArray, c: Vector2, r: float, segs: int, col: Color) -> void:
+	for i in segs:
+		var a0 := TAU * float(i) / float(segs)
+		var a1 := TAU * float(i + 1) / float(segs)
+		_append_tri(verts, cols, c, c + Vector2.from_angle(a0) * r, c + Vector2.from_angle(a1) * r, col)
+
+
+func _append_line_quad(verts: PackedVector2Array, cols: PackedColorArray, p0: Vector2, p1: Vector2, width: float, col: Color) -> void:
+	var d := p1 - p0
+	if d.length_squared() < 0.00001:
+		return
+	var rgt := Geo.right_of(d.normalized()) * (width * 0.5)
+	var a := p0 - rgt
+	var b := p0 + rgt
+	var c := p1 + rgt
+	var e := p1 - rgt
+	_append_tri(verts, cols, a, b, c, col)
+	_append_tri(verts, cols, a, c, e, col)
+
+
+func _append_ribbon_tris(verts: PackedVector2Array, cols: PackedColorArray, pts: PackedVector2Array, width: float, col: Color, cap_start: bool, cap_end: bool, shift: Vector2 = Vector2.ZERO) -> void:
+	if pts.size() < 2:
+		return
+	var hw := width * 0.5
+	var n := pts.size()
+	var left := PackedVector2Array()
+	var right := PackedVector2Array()
+	left.resize(n)
+	right.resize(n)
+	for i in n:
+		var t := Vector2.ZERO
+		if i > 0:
+			t += (pts[i] - pts[i - 1]).normalized()
+		if i < n - 1:
+			t += (pts[i + 1] - pts[i]).normalized()
+		if t.length_squared() < 0.0001:
+			t = (pts[1] - pts[0]).normalized()
+		else:
+			t = t.normalized()
+		var rgt := Geo.right_of(t) * hw
+		var p := pts[i] + shift
+		left[i] = p - rgt
+		right[i] = p + rgt
+	for i in range(n - 1):
+		var a := left[i]
+		var b := right[i]
+		var c := right[i + 1]
+		var d := left[i + 1]
+		if absf((b - a).cross(c - a)) > 0.001:
+			_append_tri(verts, cols, a, b, c, col)
+		if absf((c - a).cross(d - a)) > 0.001:
+			_append_tri(verts, cols, a, c, d, col)
+	if cap_start:
+		_append_disc(verts, cols, pts[0] + shift, hw, 12, col)
+	if cap_end:
+		_append_disc(verts, cols, pts[n - 1] + shift, hw, 12, col)
+
+
+func _rebuild_road_mesh(world) -> void:
 	var box: float = world.tuning.box_size
 	var half := box / 2.0
 	var curb_w := box + 2.2
-
-	# 1. Ground shadow under curbs (crisp ribbon geometry; half-width for narrow one-way roads)
 	var sh := Vector2(0.4, 0.65)
+	var verts := PackedVector2Array()
+	var cols := PackedColorArray()
+
+	# 1. Ground shadow under curbs
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
 		var pts := _with_visual_bleed(r, _road_polyline(r, prog), prog)
 		var is_narrow: bool = bool(r.get("narrow", false))
 		var r_box: float = box * 0.56 if is_narrow else box
 		var r_curb: float = (r_box + 1.7) if is_narrow else curb_w
-		_draw_road_ribbon(ci, pts, r_curb + 0.3, CURB_SHADOW, r.a != null, r.b != null, sh)
+		_append_ribbon_tris(verts, cols, pts, r_curb + 0.3, CURB_SHADOW, r.a != null, r.b != null, sh)
 	for n in world.intersections:
 		var nr: float = half * (1.28 if n.is_tappable() else 1.02)
-		ci.draw_circle(n.pos + sh, nr + 0.6, CURB_SHADOW)
+		_append_disc(verts, cols, n.pos + sh, nr + 0.6, 20, CURB_SHADOW)
 
 	# 2. Raised sidewalks / curbs
 	for r in world.roads:
@@ -236,34 +326,68 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 		var is_narrow: bool = bool(r.get("narrow", false))
 		var r_box: float = box * 0.56 if is_narrow else box
 		var r_curb: float = (r_box + 1.7) if is_narrow else curb_w
-		_draw_road_ribbon(ci, pts, r_curb, CURB, r.a != null, r.b != null)
+		_append_ribbon_tris(verts, cols, pts, r_curb, CURB_NARROW if is_narrow else CURB, r.a != null, r.b != null)
 	for n in world.intersections:
 		var col := Color("e6c8a8") if n.historic else CURB
 		var nr: float = half * (1.28 if n.is_tappable() else 1.02)
-		ci.draw_circle(n.pos, nr + 0.5, col)
+		_append_disc(verts, cols, n.pos, nr + 0.5, 22, col)
 
-	# 3. Asphalt surface + Express Lane / Loading Bay cues
+	# 3. Asphalt surface (fresh dark highway tarmac for Express Lanes, standard slate otherwise)
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
 		var pts := _with_visual_bleed(r, _road_polyline(r, prog), prog)
 		var is_narrow: bool = bool(r.get("narrow", false))
+		var is_express: bool = r.lane_ab.speed_mult > 1.0
 		var r_box: float = box * 0.56 if is_narrow else box
-		_draw_road_ribbon(ci, pts, r_box, ASPHALT, r.a != null, r.b != null)
-		if r.lane_ab.speed_mult > 1.0:
-			_draw_express_accents(ci, r, r_box, prog, clock)
-		if not is_narrow and r.lane_ab.loading_bay:
-			_draw_loading_bays(ci, world, r)
+		_append_ribbon_tris(verts, cols, pts, r_box, ASPHALT_EXPRESS if is_express else ASPHALT, r.a != null, r.b != null)
+		# Static solid white shoulder lines on Express Lanes (zero scrolling animation!)
+		if is_express and r.has("center_path"):
+			var cp = r.center_path
+			var max_s: float = cp.length * prog
+			var s_lo := (half + 1.2) if r.a != null else 0.0
+			var s_hi := max_s - ((half + 1.2) if (r.b != null and prog >= 0.99) else 0.0)
+			if s_hi > s_lo + 0.5:
+				var off: float = r_box * 0.43
+				var steps := 24
+				var prev_l := Vector2.ZERO
+				var prev_r := Vector2.ZERO
+				var has_prev := false
+				for i in steps + 1:
+					var s := lerpf(s_lo, s_hi, float(i) / float(steps))
+					var pose: Dictionary = cp.pose(s)
+					var rgt: Vector2 = Geo.right_of(pose.heading) * off
+					var lp: Vector2 = pose.pos - rgt
+					var rp: Vector2 = pose.pos + rgt
+					if has_prev:
+						_append_line_quad(verts, cols, prev_l, lp, 0.24, LANE_LINE_EXPRESS)
+						_append_line_quad(verts, cols, prev_r, rp, 0.24, LANE_LINE_EXPRESS)
+					prev_l = lp
+					prev_r = rp
+					has_prev = true
+				# Seamless white shoulders along offscreen road bleed
+				if r.b == null and prog >= 0.999 and float(r.get("offscreen_tail", 0.0)) > 0.0 and cp.points.size() >= 2:
+					var lp_end: Vector2 = cp.points[cp.points.size() - 1]
+					var pp_end: Vector2 = cp.points[cp.points.size() - 2]
+					var td := (lp_end - pp_end).normalized()
+					var rgt_end := Geo.right_of(td) * off
+					_append_line_quad(verts, cols, prev_l, lp_end + td * 108.0 - rgt_end, 0.24, LANE_LINE_EXPRESS)
+					_append_line_quad(verts, cols, prev_r, lp_end + td * 108.0 + rgt_end, 0.24, LANE_LINE_EXPRESS)
 	for n in world.intersections:
 		var ncol := Color("6e5d52") if n.historic else ASPHALT
 		var nr: float = half * (1.24 if n.is_tappable() else 0.92)
-		ci.draw_circle(n.pos, nr, ncol)
+		_append_disc(verts, cols, n.pos, nr, 22, ncol)
 		if n.historic:
-			ci.draw_arc(n.pos, nr, 0.0, TAU, 28, Color("d49b6a"), 0.42)
+			for i in 24:
+				var a0 := TAU * float(i) / 24.0
+				var a1 := TAU * float(i + 1) / 24.0
+				_append_line_quad(verts, cols, n.pos + Vector2.from_angle(a0) * nr, n.pos + Vector2.from_angle(a1) * nr, 0.42, Color("d49b6a"))
 
-	# 4. Lane markings, one-way arrows, edge badges (stopped cleanly behind crosswalks!)
+	# 4. Static lane markings & static directional arrows (zero animated scrolling!)
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
 		var is_narrow: bool = bool(r.get("narrow", false))
+		var is_express: bool = r.lane_ab.speed_mult > 1.0
+		var dash_col := LANE_LINE_EXPRESS if is_express else LANE_LINE
 		var pad_a: float = (half + 3.0) if (r.a != null and r.a.is_tappable()) else ((half + 1.1) if r.a != null else 0.0)
 		var pad_b: float = (half + 3.0) if (r.b != null and r.b.is_tappable()) else ((half + 1.1) if r.b != null else 0.0)
 		if r.has("center_path"):
@@ -272,24 +396,23 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 			var s_to: float = cp.length * prog - (pad_b if (r.b != null and prog >= 0.99) else 0.0)
 			if s_to > s_from + 0.5:
 				if is_narrow:
-					_draw_narrow_arrows_path(ci, cp, s_from, s_to, clock)
+					_append_narrow_arrows_static(verts, cols, cp, s_from, s_to)
 				elif r.lane_ba.one_way_closed:
-					_draw_one_way_arrows_path(ci, cp, s_from, s_to, clock)
+					_append_one_way_arrows_static(verts, cols, cp, s_from, s_to)
 				else:
 					var dist := s_from
 					while dist < s_to:
 						var p0: Vector2 = cp.pose(dist).pos
 						var p1: Vector2 = cp.pose(minf(dist + 1.7, s_to)).pos
-						ci.draw_line(p0, p1, LANE_LINE, 0.28)
+						_append_line_quad(verts, cols, p0, p1, 0.28, dash_col)
 						dist += 3.2
-					# Continue dashed centerline seamlessly along visual offscreen road bleed
 					if r.b == null and prog >= 0.999 and float(r.get("offscreen_tail", 0.0)) > 0.0 and cp.points.size() >= 2:
 						var lp: Vector2 = cp.points[cp.points.size() - 1]
 						var pp: Vector2 = cp.points[cp.points.size() - 2]
 						var td := (lp - pp).normalized()
 						var ext := maxf(0.0, dist - s_to)
 						while ext < 108.0:
-							ci.draw_line(lp + td * ext, lp + td * minf(ext + 1.7, 108.0), LANE_LINE, 0.28)
+							_append_line_quad(verts, cols, lp + td * ext, lp + td * minf(ext + 1.7, 108.0), 0.28, dash_col)
 							ext += 3.2
 		else:
 			var d: Vector2 = r.dir
@@ -298,13 +421,90 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 			var to: Vector2 = p_b - d * pad_b if r.b != null else p_b
 			var total := from.distance_to(to)
 			if r.lane_ba.one_way_closed:
-				_draw_one_way_arrows(ci, from, to, d, clock)
+				var side := Geo.right_of(d)
+				var dist := 2.4
+				while dist < total - 1.5:
+					var c: Vector2 = from + d * dist
+					var acol := Color(0.95, 0.94, 0.88, 0.72)
+					_append_line_quad(verts, cols, c - d * 0.9 - side * 1.15, c + d * 0.7, 0.34, acol)
+					_append_line_quad(verts, cols, c - d * 0.9 + side * 1.15, c + d * 0.7, 0.34, acol)
+					dist += 6.2
 			else:
 				var dist := 0.0
 				while dist < total:
-					ci.draw_line(from + d * dist, from + d * minf(dist + 1.7, total), LANE_LINE, 0.28)
+					_append_line_quad(verts, cols, from + d * dist, from + d * minf(dist + 1.7, total), 0.28, dash_col)
 					dist += 3.2
 
+	# 5. Zebra crosswalks on tappable intersections only (3 stripes on narrow, 5 on full two-way)
+	for n in world.intersections:
+		if not n.is_tappable() or n.arms.size() < 3:
+			continue
+		for arm in n.arms:
+			if arm.one_way == 1:
+				continue
+			var along: Vector2 = arm.dir
+			var across: Vector2 = Geo.right_of(along)
+			var base: Vector2 = n.pos + along * (n.half + 1.85)
+			var lo := -1 if arm.one_way != 0 else -2
+			var hi := 2 if arm.one_way != 0 else 3
+			for k in range(lo, hi):
+				var p: Vector2 = base + across * (k * 1.1)
+				_append_line_quad(verts, cols, p - along * 0.44, p + along * 0.44, 0.42, Color(1, 1, 1, 0.62))
+
+	var mesh := ArrayMesh.new()
+	if verts.size() >= 3:
+		var arr := []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = verts
+		arr[Mesh.ARRAY_COLOR] = cols
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	_road_mesh = mesh
+
+
+func _append_narrow_arrows_static(verts: PackedVector2Array, cols: PackedColorArray, cp, s_from: float, s_to: float) -> void:
+	var col := Color(0.96, 0.94, 0.84, 0.72)
+	var span := s_to - s_from
+	var count := maxi(1, int(span / 6.8))
+	for i in count:
+		var dist := s_from + span * (float(i) + 0.5) / float(count)
+		var pose: Dictionary = cp.pose(dist)
+		var d: Vector2 = pose.heading
+		var side := Geo.right_of(d)
+		var c: Vector2 = pose.pos
+		_append_line_quad(verts, cols, c - d * 0.70 - side * 0.82, c + d * 0.55, 0.32, col)
+		_append_line_quad(verts, cols, c - d * 0.70 + side * 0.82, c + d * 0.55, 0.32, col)
+
+
+func _append_one_way_arrows_static(verts: PackedVector2Array, cols: PackedColorArray, cp, s_from: float, s_to: float) -> void:
+	var col := Color(0.96, 0.94, 0.84, 0.72)
+	var span := s_to - s_from
+	var count := maxi(1, int(span / 7.2))
+	for i in count:
+		var dist := s_from + span * (float(i) + 0.5) / float(count)
+		var pose: Dictionary = cp.pose(dist)
+		var d: Vector2 = pose.heading
+		var side := Geo.right_of(d)
+		var c: Vector2 = pose.pos
+		_append_line_quad(verts, cols, c - d * 0.85 - side * 1.15, c + d * 0.65, 0.34, col)
+		_append_line_quad(verts, cols, c - d * 0.85 + side * 1.15, c + d * 0.65, 0.34, col)
+
+
+func draw_roads(ci: CanvasItem, world, clock: float) -> void:
+	var key := _road_key(world)
+	if _road_mesh == null or key != _road_cache_key or not _road_anim.is_empty():
+		_rebuild_road_mesh(world)
+		_road_cache_key = key
+	if _road_mesh != null:
+		ci.draw_mesh(_road_mesh, null)
+
+	var box: float = world.tuning.box_size
+	var half := box / 2.0
+
+	# Dynamic-only overlays (rare): stub caps, freight cues, loading bays, link conduits
+	for r in world.roads:
+		var prog := float(_road_anim.get(r.index, 1.0))
+		if not bool(r.get("narrow", false)) and r.lane_ab.loading_bay:
+			_draw_loading_bays(ci, world, r)
 		if r.b == null and prog >= 0.99:
 			var is_extended: bool = float(r.get("offscreen_tail", 0.0)) > 0.0
 			var is_freight: bool = r.lane_ba.freight_corridor
@@ -327,23 +527,6 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 					ci.draw_line(pose.pos - inward * 1.1 - side, pose.pos + inward * 0.9, Color("ffaa33", pulse), 0.52)
 					ci.draw_line(pose.pos - inward * 1.1 + side, pose.pos + inward * 0.9, Color("ffaa33", pulse), 0.52)
 
-	# 5. Zebra crosswalks on tappable intersections only (3 stripes on narrow, 5 on full two-way)
-	for n in world.intersections:
-		if not n.is_tappable() or n.arms.size() < 3:
-			continue
-		for arm in n.arms:
-			if arm.one_way == 1:
-				continue # skip outbound-only narrow exits
-			var along: Vector2 = arm.dir
-			var across: Vector2 = Geo.right_of(along)
-			var base: Vector2 = n.pos + along * (n.half + 1.85)
-			var lo := -1 if arm.one_way != 0 else -2
-			var hi := 2 if arm.one_way != 0 else 3
-			for k in range(lo, hi):
-				var p: Vector2 = base + across * (k * 1.1)
-				ci.draw_line(p - along * 0.44, p + along * 0.44, Color(1, 1, 1, 0.62), 0.42)
-
-	# 6. Green Wave & Crossed Wires link conduits
 	for gw in world.green_wave_links:
 		var a: Vector2 = world.intersections[gw.a].pos
 		var b: Vector2 = world.intersections[gw.b].pos
@@ -492,14 +675,11 @@ func _draw_parking_lot(ci: CanvasItem, c: Vector2, t: Vector2, h, clock: float, 
 	var frame := Transform2D(t * 1.15, Geo.right_of(t) * 1.15, c)
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 
-	# Full countdown amber ring OR tap-ready teal glow (>= 1 parked car)
+	# Countdown amber ring ONLY when FULL auto-burst is imminent (calm partial idle state!)
 	if h.burst_timer > 0.0:
 		var pulse := 0.5 + 0.5 * sin(clock * 12.0)
 		var k := 1.0 - clampf(h.burst_timer / 3.0, 0.0, 1.0)
 		ci.draw_arc(c, lot_w * 0.68, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.08), 28, Color("ffbe33", 0.72 + 0.28 * pulse), 0.58)
-	elif h.can_manual_release():
-		var pulse := 0.5 + 0.5 * sin(clock * 4.2)
-		ci.draw_arc(c, lot_w * 0.64, 0.0, TAU, 28, Color(0.20, 0.78, 0.55, 0.38 + 0.26 * pulse), 0.36)
 
 	ci.draw_set_transform_matrix(base * frame)
 	# Driveway apron + blue 'P' entrance stencil

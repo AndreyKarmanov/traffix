@@ -204,28 +204,51 @@ func _compute_car_pose(car) -> Dictionary:
 
 
 func _snapshot_all_prev() -> void:
-	for car in all_cars():
-		if not car.has_pose:
-			var p := _compute_car_pose(car)
-			car.prev_pos = p.pos
-			car.prev_heading = p.heading
-			car.cur_pos = p.pos
-			car.cur_heading = p.heading
-			car.has_pose = true
-		else:
-			car.prev_pos = car.cur_pos
-			car.prev_heading = car.cur_heading
+	for lane in lanes:
+		for car in lane.cars:
+			if not car.has_pose:
+				var p := _compute_car_pose(car)
+				car.prev_pos = p.pos
+				car.prev_heading = p.heading
+				car.cur_pos = p.pos
+				car.cur_heading = p.heading
+				car.has_pose = true
+			else:
+				car.prev_pos = car.cur_pos
+				car.prev_heading = car.cur_heading
+	for n in intersections:
+		for car in n.box_cars:
+			if not car.has_pose:
+				var p := _compute_car_pose(car)
+				car.prev_pos = p.pos
+				car.prev_heading = p.heading
+				car.cur_pos = p.pos
+				car.cur_heading = p.heading
+				car.has_pose = true
+			else:
+				car.prev_pos = car.cur_pos
+				car.prev_heading = car.cur_heading
 
 
 func _snapshot_all_cur() -> void:
-	for car in all_cars():
-		var p := _compute_car_pose(car)
-		if not car.has_pose:
-			car.prev_pos = p.pos
-			car.prev_heading = p.heading
-			car.has_pose = true
-		car.cur_pos = p.pos
-		car.cur_heading = p.heading
+	for lane in lanes:
+		for car in lane.cars:
+			var p := _compute_car_pose(car)
+			if not car.has_pose:
+				car.prev_pos = p.pos
+				car.prev_heading = p.heading
+				car.has_pose = true
+			car.cur_pos = p.pos
+			car.cur_heading = p.heading
+	for n in intersections:
+		for car in n.box_cars:
+			var p := _compute_car_pose(car)
+			if not car.has_pose:
+				car.prev_pos = p.pos
+				car.prev_heading = p.heading
+				car.has_pose = true
+			car.cur_pos = p.pos
+			car.cur_heading = p.heading
 
 
 func tick(dt: float) -> void:
@@ -672,6 +695,19 @@ func _set_stopped(car, moved: float, dt: float) -> void:
 		car.total_wait += dt
 
 
+func _is_yellow_committed(car, lane, node) -> bool:
+	if node.control != Ctl.LIGHT or node.light.state != 1:
+		return false
+	if not node.light.phases[node.light.current].has(lane.to_arm):
+		return false
+	var v_eff: float = car.pace * lane.speed_mult
+	if v_eff <= 3.0:
+		return false
+	var dist: float = lane.length - car.s
+	var stop_dist: float = (v_eff * v_eff) / maxf(2.0 * tuning.decel * 0.52, 0.1)
+	return dist >= 0.0 and dist < stop_dist
+
+
 func _update_lane(lane, dt: float) -> void:
 	var kept: Array = []
 	var leader_s := INF
@@ -679,6 +715,23 @@ func _update_lane(lane, dt: float) -> void:
 	var leader_pace := 0.0
 	var bonus: float = lane.to_node.patience if lane.to_node != null else 0.0
 	var lim: float = wait_limit(bonus)
+	var spd_mult: float = maxf(lane.speed_mult, 0.1)
+	var comfort_d: float = tuning.decel * 0.52
+	var max_d: float = tuning.decel * 1.65
+
+	# Cross-boundary tail tracking: detect the rear-most car inside the box on our arm
+	var box_lead_s := INF
+	var box_lead_gap := 0.0
+	var box_lead_pace := 0.0
+	if lane.to_node != null:
+		var best_bs := INF
+		for b in lane.to_node.box_cars:
+			if b.from_arm == lane.to_arm and b.s < best_bs:
+				best_bs = b.s
+				box_lead_s = lane.length + b.s
+				box_lead_gap = b.gap_behind
+				box_lead_pace = b.pace * lane.to_node.box_speed_mult / spd_mult
+
 	for car in lane.cars:
 		if _just_exited_box.has(car.id):
 			# Already stepped inside _update_box this tick; never double-step at exit crosswalk!
@@ -715,6 +768,7 @@ func _update_lane(lane, dt: float) -> void:
 		var limit := INF
 		var must_brake := false
 		var target_v := 0.0
+		var can_enter_now := false
 		if leader_s < INF:
 			var eff_gap: float = leader_gap * (0.78 if lane.opposite != null and lane.opposite.one_way_closed else 1.0)
 			limit = leader_s - eff_gap
@@ -722,30 +776,67 @@ func _update_lane(lane, dt: float) -> void:
 			target_v = leader_pace
 		elif not car.is_on_last_lane():
 			limit = lane.length
-			var can_enter := _can_enter_box(car)
-			if not can_enter:
+			can_enter_now = _can_enter_box(car, true)
+			if not can_enter_now:
 				must_brake = true
 				target_v = 0.0
+			elif box_lead_s < INF and box_lead_s - box_lead_gap < limit:
+				limit = box_lead_s - box_lead_gap
+				must_brake = true
+				target_v = box_lead_pace
 		if car.dest_house != null and car.is_on_last_lane():
 			if car.dest_house.home_s < limit:
 				limit = car.dest_house.home_s
 				must_brake = true
 				target_v = 0.0 if car.delivery else car.speed * 0.40
 
-		car.pace = minf(car.speed, car.pace + tuning.accel * dt)
-		# Smooth kinematic braking when approaching a stopped car, red light, or delivery stop
+		# Domino reaction ripple for stopped followers when the leader pulls away
+		var holding_launch := false
+		if car.stopped and leader_s < INF and leader_pace > 0.6 and (limit - car.s) > 0.25:
+			if car.launch_delay <= 0.0 and car.wait_time > 0.25:
+				car.launch_delay = 0.10
+			if car.launch_delay > 0.0:
+				car.launch_delay = maxf(0.0, car.launch_delay - dt)
+				holding_launch = car.launch_delay > 0.0
+		elif not car.stopped:
+			car.launch_delay = 0.0
+
+		# Dynamic speed-aware smooth braking (accounts for lane.speed_mult; never fights throttle!)
+		var braked_this_tick := false
 		if must_brake and limit < INF:
 			var dist: float = limit - car.s
-			if dist > 0.0 and dist < 6.5:
-				var v_brake := sqrt(target_v * target_v + 2.0 * tuning.decel * dist)
-				if car.pace > v_brake:
-					car.pace = maxf(v_brake, car.pace - tuning.decel * 1.4 * dt)
-				if dist <= 0.04 and v_brake < 0.8:
+			var v_eff: float = car.pace * spd_mult
+			var tv_eff: float = target_v * spd_mult
+			var brake_look := maxf(8.0, (v_eff * v_eff) / maxf(2.0 * comfort_d, 0.1) + 3.0)
+			if dist > 0.0 and dist < brake_look:
+				var v_safe_eff := sqrt(maxf(0.0, tv_eff * tv_eff + 2.0 * comfort_d * dist))
+				var v_safe := v_safe_eff / spd_mult
+				if car.pace > v_safe:
+					var req_d := maxf(comfort_d, (v_eff * v_eff - tv_eff * tv_eff) / maxf(2.0 * dist, 0.15))
+					var use_d := clampf(req_d, comfort_d, max_d)
+					car.pace = maxf(v_safe, car.pace - (use_d / spd_mult) * dt)
+					braked_this_tick = true
+				if dist <= 0.04 and v_safe < 0.8:
 					car.pace = 0.0
+					braked_this_tick = true
+
+		# Smooth ease-in IDM-lite acceleration (only when not actively braking)
+		if holding_launch:
+			car.pace = 0.0
+		elif not braked_this_tick:
+			var launch_scale := lerpf(0.62, 1.0, clampf(car.pace / maxf(car.speed * 0.45, 0.1), 0.0, 1.0))
+			car.pace = minf(car.speed, car.pace + tuning.accel * launch_scale * dt)
 
 		var target: float = car.s + car.pace * lane.speed_mult * dt
-		if leader_s == INF and not car.is_on_last_lane() and target >= lane.length and _can_enter_box(car):
-			_enter_box(car, target - lane.length)
+		if leader_s == INF and not car.is_on_last_lane() and target >= lane.length and can_enter_now:
+			var leftover: float = target - lane.length
+			if box_lead_s < INF:
+				leftover = minf(leftover, maxf(0.0, (box_lead_s - box_lead_gap) - lane.length))
+			_enter_box(car, leftover)
+			# Carry box-entered car as leader so trailing cars in this same tick never phase through!
+			leader_s = lane.length + car.s
+			leader_gap = car.gap_behind
+			leader_pace = car.pace
 			continue
 		var new_s := maxf(car.s, minf(target, limit))
 		if must_brake and limit < INF and (limit - new_s) <= 0.04 and car.pace < 0.8:
@@ -818,7 +909,7 @@ func _plan_next_leg(car) -> bool:
 	return true
 
 
-func _can_enter_box(car) -> bool:
+func _can_enter_box(car, allow_yellow: bool = false) -> bool:
 	var lane = car.lane
 	var node = lane.to_node
 	var nxt = car.next_lane()
@@ -845,11 +936,14 @@ func _can_enter_box(car) -> bool:
 					return false
 			return true
 	if not node.light.is_green(lane.to_arm):
-		# Hold all cars (including Slip Lane right-turners) while the intersection is CLEARING.
+		var yellow_ok: bool = allow_yellow and _is_yellow_committed(car, lane, node)
+		# Hold stopped Slip Lane right-turners while the intersection is CLEARING.
 		var turn_ok: bool = node.right_on_red and node.light.state == 0 and node.is_right_turn(lane.to_arm, nxt.from_arm) and car.wait_time >= tuning.stop_pause
-		if not turn_ok:
+		if not yellow_ok and not turn_ok:
 			return false
 	for b in node.box_cars:
+		if b.from_arm == lane.to_arm and b.s < b.gap_behind:
+			return false # enforce same-arm tail spacing inside the box (anti-phasing!)
 		if node.conflicts(lane.to_arm, nxt.from_arm, b.from_arm, b.to_arm):
 			return false
 	return true
@@ -896,30 +990,55 @@ func _enter_box(car, leftover: float) -> void:
 
 func _update_box(node, dt: float) -> void:
 	var kept: Array = []
+	var box_mult: float = maxf(node.box_speed_mult, 0.1)
+	var comfort_d: float = tuning.decel * 0.52
+	var max_d: float = tuning.decel * 1.65
 	for car in node.box_cars:
 		car.spawn_age += dt
 		car.prev_pace = car.pace
 		var len: float = car.movement.length
-		car.pace = minf(car.speed, car.pace + tuning.accel * dt)
 		var lead = null
 		for k in range(kept.size() - 1, -1, -1):
 			if kept[k].from_arm == car.from_arm:
 				lead = kept[k]
 				break
+		var limit := INF
+		var tv := 0.0
 		if lead != null:
-			var dist: float = (lead.s - lead.gap_behind) - car.s
-			if dist > 0.0 and dist < 6.0:
-				var vb := sqrt(lead.pace * lead.pace + 2.0 * tuning.decel * dist)
-				if car.pace > vb:
-					car.pace = maxf(vb, car.pace - tuning.decel * 1.4 * dt)
+			limit = lead.s - lead.gap_behind
+			tv = lead.pace
+		# Cross-boundary tail tracking into exit lane so exiting cars slow smoothly behind queues
+		var nxt = car.next_lane()
+		if nxt != null and not nxt.cars.is_empty():
+			var tail_car = nxt.cars.back()
+			var exit_lim: float = len + (tail_car.s - tail_car.gap_behind)
+			if exit_lim < limit:
+				limit = exit_lim
+				tv = tail_car.pace * nxt.speed_mult / box_mult
+		var braked_box := false
+		if limit < INF:
+			var dist: float = limit - car.s
+			var v_eff: float = car.pace * box_mult
+			var tv_eff: float = tv * box_mult
+			var brake_look := maxf(8.0, (v_eff * v_eff) / maxf(2.0 * comfort_d, 0.1) + 3.0)
+			if dist > 0.0 and dist < brake_look:
+				var v_safe_eff := sqrt(maxf(0.0, tv_eff * tv_eff + 2.0 * comfort_d * dist))
+				var v_safe := v_safe_eff / box_mult
+				if car.pace > v_safe:
+					var req_d := maxf(comfort_d, (v_eff * v_eff - tv_eff * tv_eff) / maxf(2.0 * dist, 0.15))
+					var use_d := clampf(req_d, comfort_d, max_d)
+					car.pace = maxf(v_safe, car.pace - (use_d / box_mult) * dt)
+					braked_box = true
+		if not braked_box:
+			var launch_scale := lerpf(0.62, 1.0, clampf(car.pace / maxf(car.speed * 0.45, 0.1), 0.0, 1.0))
+			car.pace = minf(car.speed, car.pace + tuning.accel * launch_scale * dt)
 		var target: float = car.s + car.pace * node.box_speed_mult * dt
-		if lead != null:
-			var capped := maxf(car.s, minf(target, lead.s - lead.gap_behind))
+		if limit < INF:
+			var capped := maxf(car.s, minf(target, limit))
 			if capped < target:
-				car.pace = minf(car.pace, (capped - car.s) / (dt * node.box_speed_mult))
+				car.pace = minf(car.pace, (capped - car.s) / (dt * box_mult))
 			target = capped
 		if target >= len:
-			var nxt = car.next_lane()
 			if nxt.tail_room() >= 0.0:
 				car.place = Car.Place.LANE
 				car.route_idx += 1
