@@ -18,9 +18,9 @@ const STUB_LEN := 38.0
 const OFFSCREEN_TAIL := 42.0
 const EXPAND_X_LIMIT := 24.0
 const EXPAND_Y_LIMIT := 102.0
-const LOOP_MAX_ABS_X := 44.0
-# Note: quadratic Bezier midpoint peak offset is bow * 0.5 (bow 34..48 peaks 17..24 units wide).
-const LOOP_BOWS := [36.0, -36.0, 44.0, -44.0, 30.0, -30.0, 52.0, -52.0]
+const LOOP_MAX_ABS_X := 46.0
+const LOOP_SWEEPS := [26.0, 32.0, 38.0, 22.0]
+const LOOP_WAVES := [5.5, -5.5, 4.0, -4.0, 0.0]
 const MIN_ARM_ANGLE := deg_to_rad(65.0)
 
 
@@ -34,8 +34,9 @@ static func tappable_count(world) -> int:
 
 static func initial_map(seed_value: int = 1) -> Dictionary:
 	var variant := posmod(seed_value, 4)
+	var lot_cap := 3 + posmod(seed_value, 3) # variable 3, 4, or 5 stalls
 	match variant:
-		0: # Riverbend Boulevard: portrait wavy S-curve 4-way avenue, 5 houses
+		0: # Riverbend Boulevard: portrait wavy S-curve 4-way avenue, 2 houses + parking lot + shop + office
 			return {
 				"name": "Riverbend %d" % seed_value,
 				"nodes": [{"id": "A", "pos": [0.0, 0.0]}],
@@ -46,11 +47,11 @@ static func initial_map(seed_value: int = 1) -> Dictionary:
 					{"a": "A", "angle": 180, "length": 36.0, "bend": -16.0, "wave": 3.2, "offscreen_tail": OFFSCREEN_TAIL},
 				],
 				"houses": [
-					{"road": 0, "lane": "ba", "from_a": 13.0, "residents": 20},
-					{"road": 0, "lane": "ab", "from_a": 24.0, "residents": 20},
-					{"road": 1, "lane": "ba", "from_a": 16.0, "residents": 20},
-					{"road": 2, "lane": "ba", "from_a": 15.0, "residents": 20},
-					{"road": 3, "lane": "ba", "from_a": 15.0, "residents": 20},
+					{"road": 0, "lane": "ba", "from_a": 13.0, "residents": 20, "kind": "house"},
+					{"road": 0, "lane": "ab", "from_a": 24.0, "residents": 0, "kind": "shop"},
+					{"road": 1, "lane": "ba", "from_a": 14.0, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
+					{"road": 2, "lane": "ba", "from_a": 15.0, "residents": 20, "kind": "house"},
+					{"road": 3, "lane": "ba", "from_a": 14.0, "residents": 0, "kind": "office"},
 				],
 			}
 		1: # Park Split Boulevard: main 4-way + free-flowing twin narrow one-way arcs around a pond/park!
@@ -71,17 +72,17 @@ static func initial_map(seed_value: int = 1) -> Dictionary:
 					{"a": "S2", "angle": 90, "length": 38.0, "bend": 10.0, "wave": -4.2, "offscreen_tail": OFFSCREEN_TAIL}, # 6: S stub
 				],
 				"houses": [
-					{"road": 0, "lane": "ba", "from_a": 12.5, "residents": 20},
-					{"road": 0, "lane": "ab", "from_a": 23.0, "residents": 20},
-					{"road": 1, "lane": "ba", "from_a": 14.0, "residents": 20},
-					{"road": 2, "lane": "ba", "from_a": 14.0, "residents": 20},
-					{"road": 6, "lane": "ba", "from_a": 14.0, "residents": 20},
+					{"road": 0, "lane": "ba", "from_a": 12.5, "residents": 20, "kind": "house"},
+					{"road": 0, "lane": "ab", "from_a": 23.0, "residents": 0, "kind": "shop"},
+					{"road": 3, "lane": "ba", "from_a": 13.0, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
+					{"road": 2, "lane": "ba", "from_a": 14.0, "residents": 0, "kind": "office"},
+					{"road": 6, "lane": "ba", "from_a": 14.0, "residents": 20, "kind": "house"},
 				],
 				"park_islands": [
 					{"pos": [0.0, 25.0], "r": 3.8},
 				],
 			}
-		2: # Hillside Y-Fork: sweeping 3-way wavy avenues, 5 houses
+		2: # Hillside Y-Fork: sweeping 3-way wavy avenues, 2 houses + parking lot + shop + office
 			return {
 				"name": "Hillside Fork %d" % seed_value,
 				"nodes": [{"id": "A", "pos": [0.0, 0.0]}],
@@ -91,14 +92,14 @@ static func initial_map(seed_value: int = 1) -> Dictionary:
 					{"a": "A", "angle": 150, "length": 40.0, "bend": -18.0, "wave": 4.5, "offscreen_tail": OFFSCREEN_TAIL},
 				],
 				"houses": [
-					{"road": 0, "lane": "ba", "from_a": 12.5, "residents": 20},
-					{"road": 0, "lane": "ab", "from_a": 23.5, "residents": 20},
-					{"road": 1, "lane": "ba", "from_a": 13.0, "residents": 20},
-					{"road": 1, "lane": "ab", "from_a": 24.0, "residents": 20},
-					{"road": 2, "lane": "ba", "from_a": 15.5, "residents": 20},
+					{"road": 0, "lane": "ba", "from_a": 12.5, "residents": 20, "kind": "house"},
+					{"road": 0, "lane": "ab", "from_a": 23.5, "residents": 0, "kind": "shop"},
+					{"road": 1, "lane": "ba", "from_a": 13.5, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
+					{"road": 1, "lane": "ab", "from_a": 24.0, "residents": 20, "kind": "house"},
+					{"road": 2, "lane": "ba", "from_a": 14.0, "residents": 0, "kind": "office"},
 				],
 			}
-		_: # Coastal T-Boulevard: tall wavy vertical boulevard + curved side street, 5 houses
+		_: # Coastal T-Boulevard: tall wavy vertical boulevard + curved side street, 2 houses + parking lot + shop + office
 			return {
 				"name": "Coastal Bend %d" % seed_value,
 				"nodes": [{"id": "A", "pos": [0.0, 0.0]}],
@@ -108,11 +109,11 @@ static func initial_map(seed_value: int = 1) -> Dictionary:
 					{"a": "A", "angle": 94, "length": 42.0, "bend": -14.0, "wave": -5.2, "offscreen_tail": OFFSCREEN_TAIL},
 				],
 				"houses": [
-					{"road": 0, "lane": "ba", "from_a": 12.5, "residents": 20},
-					{"road": 0, "lane": "ab", "from_a": 24.0, "residents": 20},
-					{"road": 1, "lane": "ba", "from_a": 14.0, "residents": 20},
-					{"road": 2, "lane": "ba", "from_a": 12.5, "residents": 20},
-					{"road": 2, "lane": "ab", "from_a": 24.0, "residents": 20},
+					{"road": 0, "lane": "ba", "from_a": 12.5, "residents": 20, "kind": "house"},
+					{"road": 0, "lane": "ab", "from_a": 24.0, "residents": 0, "kind": "shop"},
+					{"road": 1, "lane": "ba", "from_a": 13.5, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
+					{"road": 2, "lane": "ba", "from_a": 12.5, "residents": 20, "kind": "house"},
+					{"road": 2, "lane": "ab", "from_a": 24.0, "residents": 0, "kind": "office"},
 				],
 			}
 
@@ -202,23 +203,31 @@ static func _find_loop_spec(world) -> Dictionary:
 	var nodes: Array = world.intersections.filter(func(n): return n.is_tappable() and n.arms.size() < 4)
 	if nodes.size() < 2:
 		return {}
-	# Sort top-to-bottom so adjacent spine junctions get paired cleanly
 	nodes.sort_custom(func(x, y): return x.pos.y < y.pos.y)
 	for i in nodes.size():
 		for j in range(i + 1, nodes.size()):
 			var na = nodes[i]
 			var nb = nodes[j]
 			for pair in [[na, nb], [nb, na]]:
-				var a = pair[0]
-				var b = pair[1]
-				for bow in LOOP_BOWS:
-					if world._loop_fits(a, b, bow, LOOP_MAX_ABS_X):
-						return {"a": a.id, "b": b.id, "bow": bow}
+				for side in [1.0, -1.0]:
+					for sweep in LOOP_SWEEPS:
+						for wave in LOOP_WAVES:
+							var spec: Dictionary = world._scenic_loop_spec(pair[0], pair[1], side, sweep, wave, LOOP_MAX_ABS_X)
+							if not spec.is_empty():
+								return spec
 	return {}
 
 
-## Weave a curved half-width one-way flank loop between two existing tappable junctions
-## without zooming the camera out (odd-wave expansion!).
+static func _parking_lot_count(world) -> int:
+	var count := 0
+	for h in world.houses:
+		if h.is_parking_lot():
+			count += 1
+	return count
+
+
+## Weave a bold sweeping cubic S-curve one-way flank loop (>= 58° clean junction angles)
+## between two existing tappable junctions, optionally hosting a scenic Parking Lot midway!
 static func expand_loop(world, rng: RandomNumberGenerator) -> Dictionary:
 	var cands: Array = []
 	var nodes: Array = world.intersections.filter(func(n): return n.is_tappable() and n.arms.size() < 4)
@@ -229,22 +238,38 @@ static func expand_loop(world, rng: RandomNumberGenerator) -> Dictionary:
 			var na = nodes[i]
 			var nb = nodes[j]
 			for pair in [[na, nb], [nb, na]]:
-				var a = pair[0]
-				var b = pair[1]
-				for bow in LOOP_BOWS:
-					if world._loop_fits(a, b, bow, LOOP_MAX_ABS_X):
-						cands.append({"a": a.id, "b": b.id, "bow": bow})
-						break
+				for side in [1.0, -1.0]:
+					var found_for_side := false
+					for sweep in LOOP_SWEEPS:
+						for wave in LOOP_WAVES:
+							var spec: Dictionary = world._scenic_loop_spec(pair[0], pair[1], side, sweep, wave, LOOP_MAX_ABS_X)
+							if not spec.is_empty():
+								cands.append(spec)
+								found_for_side = true
+								break
+						if found_for_side:
+							break
 	if cands.is_empty():
 		return {"ok": false}
 	var pick: Dictionary = cands[rng.randi() % cands.size()]
-	var ok: bool = world.build_curved_one_way_loop(int(pick.a), int(pick.b), float(pick.bow), LOOP_MAX_ABS_X)
+	var ok: bool = world.build_scenic_one_way_loop(pick)
 	if not ok:
 		return {"ok": false}
 	var new_r: Dictionary = world.roads.back()
 	var mid: Vector2 = new_r.center_path.pose(new_r.center_path.length * 0.5).pos
-	# Gently densify an existing two-way road inside the same compact footprint
-	world._add_random_house()
+	# Optionally host a scenic 3-5 stall Parking Lot midway along the new narrow loop
+	var placed_lot := false
+	if _parking_lot_count(world) < 3:
+		var ab = new_r.lane_ab
+		for frac in [0.5, 0.42, 0.58]:
+			var s: float = ab.length * frac
+			if s >= 5.0 and s <= ab.length - 5.0 and world._house_fits(new_r, ab, s):
+				var cap := rng.randi_range(3, 5)
+				world.houses.append(House.new(world.houses.size(), ab, s, 0, "parking_lot", cap))
+				placed_lot = true
+				break
+	if not placed_lot:
+		world._add_random_house()
 	world.events.append({
 		"type": "city_expanded",
 		"loop": true,
@@ -279,8 +304,15 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 		var cand_pos: Vector2 = _expand_point(cand)
 		var end_dir: Vector2 = _expand_dir(cand)
 		var back_dir := -end_dir
-		# Keep expanded junctions 3-way T/Y forks so open flanks invite curved one-way loops!
+		# Keep expanded junctions 3-way T/Y forks aligned to the same flank as the parent junction
+		# so the opposite flank stays continuously open for wide (>= 58°) scenic horseshoe loops!
 		var side_order: Array = [90.0, -90.0] if rng.randf() < 0.5 else [-90.0, 90.0]
+		if cand.a != null and cand.a.arms.size() >= 3:
+			var sum_lat := 0.0
+			for arm in cand.a.arms:
+				sum_lat += arm.dir.dot(Geo.right_of(end_dir))
+			if absf(sum_lat) > 0.2:
+				side_order = [90.0, -90.0] if sum_lat > 0.0 else [-90.0, 90.0]
 		var base_offsets: Array = [0.0, side_order[0]]
 		var valid_specs: Array = []
 		var chosen_dirs: Array = [back_dir]
@@ -504,8 +536,9 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 		h.lane_s = clampf(best.s, 4.0, maxf(4.0, h.lane.length - 4.0))
 		h.home_s = h.home_lane.closest_s(h.lane.point_at(h.lane_s)).s
 
-	# Add 2-3 new visible houses along the newly created stubs (allowing multiple per road)
+	# Add 2-3 new visible buildings along the newly created stubs (mix of houses, shops/offices, parking lots)
 	var added_houses := 0
+	var lot_count := _parking_lot_count(world)
 	for ridx in new_road_indices:
 		var nr: Dictionary = world.roads[ridx]
 		var target_on_road := 2 if added_houses == 0 else 1
@@ -520,7 +553,18 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 			var p: Vector2 = pose.pos + Geo.right_of(pose.heading) * world.tuning.house_offset()
 			var spot: Dictionary = world.house_spot(p)
 			if not spot.is_empty():
-				world.houses.append(House.new(world.houses.size(), spot.lane, spot.s, world.tuning.house_residents))
+				var bkind := "house"
+				var bcap := 4
+				var bres: int = world.tuning.house_residents
+				if added_houses == 1 and lot_count < 2:
+					bkind = "parking_lot"
+					bcap = rng.randi_range(3, 5)
+					bres = 0
+					lot_count += 1
+				elif added_houses == 2:
+					bkind = "shop" if rng.randf() < 0.5 else "office"
+					bres = 0
+				world.houses.append(House.new(world.houses.size(), spot.lane, spot.s, bres, bkind, bcap))
 				added_houses += 1
 
 	world._route_cache.clear()

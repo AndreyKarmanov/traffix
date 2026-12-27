@@ -8,6 +8,7 @@ const Geo = preload("res://sim/geo.gd")
 enum Place { LANE, BOX }
 
 var id := 0
+var color_idx := -1
 var place := Place.LANE
 var lane = null
 var s := 0.0
@@ -52,6 +53,7 @@ var deadline_max := 1.0
 var crashed := false
 var crash_hp := 0 # taps left to clear a crash
 var convoy_id := 0 # non-zero for VIP motorcade cars
+var visited_lot := false # true after departing a parking lot (prevents infinite lot-to-lot loops)
 var honk_cooldown := 0.0 # countdown before emitting next impatience honk
 
 
@@ -76,7 +78,7 @@ func turn_intent() -> int:
 				if dist >= 0.0 and dist <= 12.0:
 					return 1 if lane.loading_bay else -1
 			elif dist >= 0.0 and dist <= 14.0:
-				return -1 # left blinker as car approaches its house on the left side of home_lane
+				return 1 if dest_house.home_lane == dest_house.lane else -1 # right blinker on narrow one-way curb, else left
 		return 0
 	if lane == null or lane.to_node == null:
 		return 0

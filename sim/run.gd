@@ -185,8 +185,8 @@ func _trigger_wave_complete() -> void:
 	wave += 1
 	wave_target += BASE_WAVE_TARGET + wave * 5
 	_next_drop = wave_target
-	# Drop an upgrade pickup on the map (persistent until tapped; cap max_pickups)
-	_spawn_pickup(wave >= 3)
+	# Drop a pure upgrade pickup on the map (persistent until tapped; cap max_pickups)
+	_spawn_pickup(false)
 	var next_wave := cleared_wave + 1
 	# Even waves (2, 4, 6): add a vertically-staggered junction (up to 4 tappable)
 	if next_wave % 2 == 0 and CityExpander.can_expand(world):
@@ -220,26 +220,26 @@ func _spawn_pickup(is_bargain: bool) -> bool:
 
 
 func _find_pickup_spot() -> Vector2:
-	var bounds := Rect2(world.intersections[0].pos, Vector2.ZERO)
-	for n in world.intersections:
-		bounds = bounds.expand(n.pos)
-	for h in world.houses:
-		bounds = bounds.expand(world.house_center(h))
+	var tappables: Array = world.intersections.filter(func(n): return n.is_tappable())
+	var seed_pos: Vector2 = tappables[0].pos if not tappables.is_empty() else world.intersections[0].pos
+	var bounds := Rect2(seed_pos, Vector2.ZERO)
+	for n in tappables:
+		bounds = bounds.expand(n.pos + Vector2(-11.0, -11.0)).expand(n.pos + Vector2(11.0, 11.0))
 	for r in world.roads:
-		if r.b != null or float(r.get("offscreen_tail", 0.0)) <= 0.0:
+		if r.b != null:
 			if r.has("center_pts"):
 				for pt in r.center_pts:
 					bounds = bounds.expand(pt)
 			else:
 				bounds = bounds.expand(r.p_b)
-		elif r.has("center_path"):
-			var vis_end: float = float(r.get("expand_s", 34.0)) * 0.72
-			for i in 5:
-				bounds = bounds.expand(r.center_path.pose(vis_end * float(i) / 4.0).pos)
-	# Keep pickups well inside visible camera framing bounds
-	bounds = bounds.grow(-2.0)
-	if bounds.size.x < 24.0 or bounds.size.y < 24.0:
-		bounds = bounds.grow(10.0)
+	for h in world.houses:
+		if h.is_parking_lot():
+			var hc: Vector2 = world.house_center(h)
+			bounds = bounds.expand(hc + Vector2(-5.0, -5.0)).expand(hc + Vector2(5.0, 5.0))
+	# Keep pickups well inside the tighter intersection-focused camera framing bounds
+	bounds = bounds.grow(-2.5)
+	if bounds.size.x < 22.0 or bounds.size.y < 22.0:
+		bounds = Rect2(seed_pos - Vector2(18.0, 22.0), Vector2(36.0, 44.0))
 	for attempt in 80:
 		var cand := Vector2(
 			rng.randf_range(bounds.position.x, bounds.end.x),
@@ -249,10 +249,10 @@ func _find_pickup_spot() -> Vector2:
 			return cand
 	# Fallback well inside the town meadow near the first intersection
 	for ang_deg in [45.0, -45.0, 135.0, -135.0, 20.0, 160.0]:
-		var fallback: Vector2 = world.intersections[0].pos + Vector2.from_angle(deg_to_rad(ang_deg)) * 18.0
+		var fallback: Vector2 = seed_pos + Vector2.from_angle(deg_to_rad(ang_deg)) * 13.0
 		if _pickup_spot_clear(fallback):
 			return fallback
-	return world.intersections[0].pos + Vector2(15.0, -15.0)
+	return seed_pos + Vector2(12.0, -12.0)
 
 
 func _pickup_spot_clear(p: Vector2) -> bool:
@@ -289,13 +289,13 @@ func tap_pickup(world_pos: Vector2) -> bool:
 	_active_pickup = picked
 	world.stats.pickups += 1
 	world.spawning_enabled = false
-	_open_draft(bool(picked.get("bargain", wave >= 3)))
+	_open_draft(false)
 	return true
 
 
-func _open_draft(is_bargain = null) -> void:
-	draft_is_bargain = (wave >= 3) if is_bargain == null else bool(is_bargain)
-	draft_offers = _build_draft(draft_is_bargain)
+func _open_draft(_is_bargain = null) -> void:
+	draft_is_bargain = false
+	draft_offers = _build_draft(false)
 	if draft_offers.is_empty():
 		_active_pickup = {}
 		world.spawning_enabled = true
@@ -330,19 +330,11 @@ func _build_draft(is_bargain: bool = false) -> Array:
 		chosen_cards.append(picked)
 		remaining.erase(picked)
 
-	# Bargain Drafts pair each upgrade with a Curse
-	var eligible_curses: Array = []
-	if is_bargain:
-		eligible_curses = curses.filter(func(cu): return world.can_apply_curse(cu.id))
-		_shuffle(eligible_curses)
-
+	# Pure upgrade drafts (no curses)
 	var offers: Array = []
 	for i in chosen_cards.size():
 		var c: Dictionary = chosen_cards[i]
-		var curse_id := ""
-		if is_bargain and c.id != "extra_life" and i < eligible_curses.size():
-			curse_id = str(eligible_curses[i].id)
-		offers.append({"card": str(c.id), "curse": curse_id})
+		offers.append({"card": str(c.id), "curse": ""})
 	return offers
 
 

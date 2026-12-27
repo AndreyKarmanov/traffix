@@ -12,7 +12,7 @@ const EnvironmentRenderer = preload("res://render/environment.gd")
 const CarRenderer = preload("res://render/car_renderer.gd")
 const Particles = preload("res://render/particles.gd")
 
-const MARGIN := 4.5
+const MARGIN := 3.0
 const INK := Color("2b2f38")
 
 var world:
@@ -62,27 +62,27 @@ func _ready() -> void:
 func _compute_bounds(snap: bool = false) -> void:
 	if world == null or world.intersections.is_empty():
 		return
-	var rect := Rect2(world.intersections[0].pos, Vector2.ZERO)
-	for n in world.intersections:
-		rect = rect.expand(n.pos)
-	for h in world.houses:
-		var hc := Geometry.house_center(h, world.tuning)
-		rect = rect.expand(hc + Vector2(-5.5, -5.5)).expand(hc + Vector2(5.5, 5.5))
+	# Tighter intersection-focused framing: frame tappable junctions, interior connecting roads/loops,
+	# and Parking Lots; let outer exit stubs and far houses bleed freely off-screen so lights stay big!
+	var tappables: Array = world.intersections.filter(func(n): return n.is_tappable())
+	var seed_pos: Vector2 = tappables[0].pos if not tappables.is_empty() else world.intersections[0].pos
+	var rect := Rect2(seed_pos, Vector2.ZERO)
+	for n in tappables:
+		rect = rect.expand(n.pos + Vector2(-13.5, -13.5)).expand(n.pos + Vector2(13.5, 13.5))
 	for r in world.roads:
-		if r.b != null or float(r.get("offscreen_tail", 0.0)) <= 0.0:
+		if r.b != null:
 			if r.has("center_pts"):
 				for pt in r.center_pts:
-					rect = rect.expand(pt)
+					rect = rect.expand(pt + Vector2(-3.5, -3.5)).expand(pt + Vector2(3.5, 3.5))
 			else:
-				rect = rect.expand(r.p_b)
-		elif r.has("center_path"):
-			var vis_end: float = float(r.get("expand_s", 34.0)) * 0.74
-			for i in 6:
-				rect = rect.expand(r.center_path.pose(vis_end * float(i) / 5.0).pos)
-	# Ensure comfortable playable framing while keeping extended road tails off-screen
+				rect = rect.expand(r.p_a).expand(r.p_b)
+	for h in world.houses:
+		if h.is_parking_lot():
+			var hc := Geometry.house_center(h, world.tuning)
+			rect = rect.expand(hc + Vector2(-6.0, -6.0)).expand(hc + Vector2(6.0, 6.0))
 	var c := rect.get_center()
-	var w := maxf(rect.size.x, 56.0)
-	var h := maxf(rect.size.y, 68.0)
+	var w := maxf(rect.size.x, 42.0)
+	var h := maxf(rect.size.y, 54.0)
 	rect = Rect2(c - Vector2(w, h) * 0.5, Vector2(w, h)).grow(MARGIN)
 	if snap:
 		_cam.snap_to(rect)
@@ -197,6 +197,15 @@ func _process(delta: float) -> void:
 				var lbl := "Hub!" if int(e.get("level", 2)) >= 3 else "Lv 2!"
 				_particles.spawn_sparks(e.at, GOLD, 12)
 				_particles.spawn_popup(e.at, lbl, GOLD, 1.15, 1.1)
+				if sfx != null:
+					sfx.play_flush()
+			"lot_full":
+				_particles.spawn_tap_ripple(e.at, GOLD)
+				if sfx != null:
+					sfx.play_chime(4)
+			"lot_released":
+				_particles.spawn_sparks(e.at, MINT, 10)
+				_particles.spawn_popup(e.at, "+%d" % int(e.get("count", 1)), MINT, 1.0, 0.95)
 				if sfx != null:
 					sfx.play_flush()
 			"pickup_spawned":
@@ -348,18 +357,48 @@ func _wait_ring(c: Vector2, r: float, wait: float) -> void:
 	draw_arc(c, r * pulse, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.06), 28, Color("ffc21a").lerp(Color("ff2a2a"), k), 0.68)
 
 
-## Tinted stop bars across every incoming lane + subtle active-assist floor cues.
+## Tinted stop bars across every incoming lane + real-world painted upgrade road markings.
 func _draw_signal_bars(n) -> void:
 	if n.control != 0 or n.construction > 0 or not n.is_tappable():
 		return
 	var light = n.light
 	var clearing: bool = light.state == TrafficLight.State.CLEARING
 
-	# Upgrade floor markers
+	# Quick Junction: painted yellow diagonal box-junction hatch ("Don't Block the Box")
 	if n.box_speed_mult > 1.0:
-		draw_arc(n.pos, n.half * 0.72, 0.0, TAU, 24, Color(GOLD, 0.55), 0.34)
+		var bh: float = n.half * 0.62
+		var bcol := Color(GOLD, 0.72)
+		var tl: Vector2 = n.pos + Vector2(-bh, -bh)
+		var tr: Vector2 = n.pos + Vector2(bh, -bh)
+		var br: Vector2 = n.pos + Vector2(bh, bh)
+		var bl: Vector2 = n.pos + Vector2(-bh, bh)
+		draw_rect(Rect2(tl, Vector2(bh * 2.0, bh * 2.0)), Color(GOLD, 0.14))
+		draw_line(tl, tr, bcol, 0.28)
+		draw_line(tr, br, bcol, 0.28)
+		draw_line(br, bl, bcol, 0.28)
+		draw_line(bl, tl, bcol, 0.28)
+		draw_line(tl, br, bcol, 0.24)
+		draw_line(tr, bl, bcol, 0.24)
+
+	# Calm Drivers: sky-blue painted curb corner highlights + flat NE corner clock-dial stencil
 	if n.patience > 0.0:
-		draw_arc(n.pos, n.half * 1.14, 0.0, TAU, 28, Color("5c9ead", 0.55), 0.32)
+		var pcol := Color("5c9ead")
+		for k in 4:
+			var a0 := k * (PI * 0.5) + 0.16
+			draw_arc(n.pos, n.half * 1.16, a0, a0 + 0.78, 8, Color(pcol, 0.78), 0.36)
+		var cp: Vector2 = n.pos + Vector2(n.half + 3.2, -n.half - 3.6)
+		draw_circle(cp, 1.25, Color(pcol, 0.94))
+		draw_arc(cp, 0.80, 0.0, TAU, 16, Color.WHITE, 0.22)
+		draw_line(cp, cp + Vector2(0.0, -0.52), Color.WHITE, 0.22)
+		draw_line(cp, cp + Vector2(0.40, 0.0), Color.WHITE, 0.22)
+
+	# Siren Preempt: flat painted blue-and-white medical cross (+) stencil on intersection asphalt
+	if n.siren_override:
+		var sc: Vector2 = n.pos
+		draw_circle(sc, 1.48, Color("3d8bff", 0.92))
+		draw_arc(sc, 1.48, 0.0, TAU, 20, Color(1, 1, 1, 0.85), 0.16)
+		draw_rect(Rect2(sc.x - 0.28, sc.y - 0.86, 0.56, 1.72), Color.WHITE)
+		draw_rect(Rect2(sc.x - 0.86, sc.y - 0.28, 1.72, 0.56), Color.WHITE)
 
 	# All-red clearing indicator in the center when waiting for box cars to exit
 	if clearing:
@@ -378,12 +417,23 @@ func _draw_signal_bars(n) -> void:
 		var b: Vector2 = arm.in_point - side * bar_half
 		draw_line(a, b, col, 0.66 if not is_green else 0.5)
 
-		# Slip Lane (right_on_red) crisp tiny turn arrow on the right shoulder
-		if n.right_on_red:
-			var sp: Vector2 = arm.in_point + side * (n.lane_width * 0.5 + 0.5) + arm.dir * 0.35
-			var turn_dir: Vector2 = (-arm.dir + side).normalized()
-			draw_line(sp + arm.dir * 0.6, sp - arm.dir * 0.2, MINT, 0.28)
-			draw_line(sp - arm.dir * 0.2, sp - arm.dir * 0.2 + turn_dir * 0.65, MINT, 0.28)
+		# Slip Lane (right_on_red): real-world painted straight + curved right-turn arrow behind crosswalk
+		if n.right_on_red and arm.one_way == 0:
+			var p_tail: Vector2 = arm.in_point + arm.dir * 6.5
+			var p_mid: Vector2 = arm.in_point + arm.dir * 4.8
+			var p_tip: Vector2 = arm.in_point + arm.dir * 3.6
+			var p_rt: Vector2 = p_mid + side * 1.12 - arm.dir * 0.45
+			var acol := Color(0.95, 1.0, 0.96, 0.86)
+			draw_line(p_tail, p_tip, acol, 0.30)
+			# Straight arrow head
+			draw_line(p_tip, p_tip + arm.dir * 0.62 - side * 0.42, acol, 0.26)
+			draw_line(p_tip, p_tip + arm.dir * 0.62 + side * 0.42, acol, 0.26)
+			# Right-turn branch arrow
+			draw_line(p_mid, p_rt, MINT.lightened(0.18), 0.30)
+			var rd := (p_rt - p_mid).normalized()
+			var rn := Geo.right_of(rd)
+			draw_line(p_rt, p_rt - rd * 0.52 + rn * 0.36, MINT.lightened(0.18), 0.24)
+			draw_line(p_rt, p_rt - rd * 0.52 - rn * 0.36, MINT.lightened(0.18), 0.24)
 
 
 ## Upright miniature 3-bulb traffic-light housings on the right shoulder of each incoming lane.
@@ -437,13 +487,11 @@ func _draw_signal_fixtures(n) -> void:
 		# Subtle dark curb mounting arm tying the signal head to its stop line shoulder
 		draw_line(f.mount, f.hc, Color(DIAL_BG, 0.55), 0.34)
 		_draw_traffic_light_head(f.hc, f.glow)
-
-	# Siren Preempt tiny blue-white cross badge next to junction
-	if n.siren_override:
-		var bp: Vector2 = n.pos + Vector2(n.half + 1.0, -n.half - 1.0)
-		draw_circle(bp, 1.05, Color("3d8bff"))
-		draw_rect(Rect2(bp.x - 0.18, bp.y - 0.55, 0.36, 1.1), Color.WHITE)
-		draw_rect(Rect2(bp.x - 0.55, bp.y - 0.18, 1.1, 0.36), Color.WHITE)
+		if n.right_on_red:
+			# Tiny glowing green right-turn indicator badge on lower-right side of housing
+			var rc: Vector2 = f.hc + Vector2(1.06, 1.06)
+			draw_circle(rc, 0.44, DIAL_BG)
+			draw_circle(rc, 0.30, Color("34d97c"))
 
 
 func _draw_pill(c: Vector2, hw: float, cap_y: float, col: Color) -> void:

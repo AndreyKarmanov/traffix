@@ -11,54 +11,14 @@
    "per_cars": 25
   },
   {
-   "id": "green_wave",
-   "name": "Green Wave",
-   "desc": "Linked lights flip together",
-   "target": "road",
-   "weight": 3,
-   "color": "24b47e",
-   "start": 1,
-   "per_cars": 40
-  },
-  {
-   "id": "one_way",
-   "name": "One-Way",
-   "desc": "Fast single-direction street",
-   "target": "road",
-   "weight": 3,
-   "color": "d98b2a",
-   "start": 1,
-   "per_cars": 40
-  },
-  {
-   "id": "loading_bay",
-   "name": "Loading Bays",
-   "desc": "Trucks pull off road",
-   "target": "road",
-   "weight": 3,
-   "color": "8c6d46",
-   "start": 1,
-   "per_cars": 35
-  },
-  {
-   "id": "shortcut_road",
-   "name": "Bypass Road",
-   "desc": "Build a new street",
-   "target": "link",
-   "weight": 3,
-   "color": "526071",
-   "start": 1,
-   "per_cars": 45
-  },
-  {
-   "id": "siren_override",
-   "name": "Siren Preempt",
-   "desc": "Ambulances auto-green",
+   "id": "fast_intersection",
+   "name": "Quick Junction",
+   "desc": "Faster crossing & clear",
    "target": "intersection",
    "weight": 3,
-   "color": "3d8bff",
+   "color": "e8a838",
    "start": 1,
-   "per_cars": 40
+   "per_cars": 35
   },
   {
    "id": "fast_road",
@@ -71,16 +31,6 @@
    "per_cars": 35
   },
   {
-   "id": "fast_intersection",
-   "name": "Quick Junction",
-   "desc": "Faster crossing & clear",
-   "target": "intersection",
-   "weight": 3,
-   "color": "e8a838",
-   "start": 1,
-   "per_cars": 35
-  },
-  {
    "id": "patience",
    "name": "Calm Drivers",
    "desc": "+5s light patience",
@@ -89,6 +39,16 @@
    "color": "5c9ead",
    "start": 1,
    "per_cars": 35
+  },
+  {
+   "id": "siren_override",
+   "name": "Siren Preempt",
+   "desc": "Ambulances auto-green",
+   "target": "intersection",
+   "weight": 3,
+   "color": "3d8bff",
+   "start": 1,
+   "per_cars": 40
   },
   {
    "id": "extra_life",

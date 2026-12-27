@@ -223,6 +223,16 @@ func _press(pos: Vector2) -> void:
 			if run.world.tap_hazard(wp):
 				return
 			var id: int = run.world.nearest_tappable(wp, 18.0)
+			var lot_d := INF
+			for h in run.world.houses:
+				if h.can_manual_release():
+					lot_d = minf(lot_d, run.world.house_center(h).distance_to(wp))
+			var light_d: float = run.world.intersections[id].pos.distance_to(wp) if id >= 0 else INF
+			if lot_d <= 10.5 and lot_d < light_d:
+				if run.world.tap_parking_lot(wp, 10.5):
+					if sfx != null:
+						sfx.play_tap()
+					return
 			if id >= 0:
 				run.mark_first_tap()
 				run.world.tap_light(id)
@@ -430,23 +440,13 @@ func _draw_bottom_bar(s: Vector2) -> void:
 	var h := BAR_H + _safe_bottom
 	var y := s.y - h
 	draw_rect(Rect2(0, y, s.x, h), Color(INK, 0.92))
-	if run.world.active_curses.is_empty():
-		if not run._first_tap_done and run.wave == 1:
-			_text_m("Tap lights", Vector2(0, y + 27), s.x, 14, Color(1, 1, 1, 0.78), HORIZONTAL_ALIGNMENT_CENTER)
-		elif not run.pickups.is_empty():
-			_text_b("Tap + upgrade on map", Vector2(0, y + 27), s.x, 13, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
-	else:
-		var x := 14.0
-		for cid in run.world.active_curses:
-			var def: Dictionary = run.curse_def(cid)
-			var label: String = def.get("name", cid)
-			var w := maxf(82.0, label.length() * 8.2 + 22.0)
-			if x + w > s.x - 10.0:
-				break
-			var chip := Rect2(x, y + 11, w, 26)
-			_rrect(chip, Color(def.get("color", "d94343")), 13.0)
-			_text_b(label, Vector2(chip.position.x, chip.position.y + 18), chip.size.x, 11, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-			x += w + 8.0
+	var has_ready_lot: bool = run.world.houses.any(func(hh): return hh.can_manual_release())
+	if not run._first_tap_done and run.wave == 1:
+		_text_m("Tap lights", Vector2(0, y + 27), s.x, 14, Color(1, 1, 1, 0.78), HORIZONTAL_ALIGNMENT_CENTER)
+	elif not run.pickups.is_empty():
+		_text_b("Tap + upgrade on map", Vector2(0, y + 27), s.x, 13, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	elif has_ready_lot:
+		_text_m("Tap P lot to release cars", Vector2(0, y + 27), s.x, 13, Color(0.55, 0.92, 0.76, 0.92), HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _draw_expand_banner(s: Vector2) -> void:
@@ -457,91 +457,45 @@ func _draw_expand_banner(s: Vector2) -> void:
 
 func _draw_draft(s: Vector2) -> void:
 	draw_rect(Rect2(Vector2.ZERO, s), Color(0.11, 0.13, 0.17, 0.78))
-	var is_bargain: bool = run.draft_is_bargain
-	var top_y := HEADER_H + _safe_top + 42.0
-	_text_b("BARGAIN DRAFT" if is_bargain else "CHOOSE UPGRADE", Vector2(0, top_y), s.x, 28, GOLD if is_bargain else Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, true)
+	var top_y := HEADER_H + _safe_top + 46.0
+	_text_b("CHOOSE UPGRADE", Vector2(0, top_y), s.x, 28, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, true)
 
 	_draft_rects.clear()
 	var card_w := minf(s.x - 36.0, 460.0)
 	var card_x := (s.x - card_w) * 0.5
 	var n: int = run.draft_offers.size()
-	var card_h := 162.0 if is_bargain else 112.0
+	var card_h := 118.0
 	var gap := 16.0
 	var total_h := n * card_h + (n - 1) * gap
-	var bottom_reserve := 88.0 if run.can_dismiss_draft() else 36.0
-	var start_y := maxf(top_y + 32.0, s.y - _safe_bottom - total_h - bottom_reserve)
+	var bottom_reserve := 92.0 if run.can_dismiss_draft() else 40.0
+	var start_y := maxf(top_y + 38.0, s.y - _safe_bottom - total_h - bottom_reserve)
 
 	for i in n:
 		var offer: Dictionary = run.draft_offers[i]
 		var cdef: Dictionary = run.card_def(offer.card)
-		var has_curse: bool = offer.curse != ""
-		var this_h := 162.0 if has_curse else (112.0 if not is_bargain else 124.0)
-		var r := Rect2(card_x, start_y, card_w, this_h)
-		start_y += this_h + gap
+		var r := Rect2(card_x, start_y, card_w, card_h)
+		start_y += card_h + gap
 		_draft_rects.append(r)
 
-		# Card shadow + base cream container
+		# Card shadow + clean cream container + Mint left accent stripe
 		_rrect(Rect2(r.position + Vector2(0, 6), r.size), Color(0, 0, 0, 0.36), 20.0)
 		_rrect(r, CREAM, 20.0)
+		var stripe := StyleBoxFlat.new()
+		stripe.bg_color = MINT
+		stripe.corner_radius_top_left = 20
+		stripe.corner_radius_bottom_left = 20
+		draw_style_box(stripe, Rect2(r.position.x, r.position.y, 10.0, r.size.y))
 
-		if not has_curse:
-			# Clean Mint left accent bar for pure upgrades
-			var stripe := StyleBoxFlat.new()
-			stripe.bg_color = MINT
-			stripe.corner_radius_top_left = 20
-			stripe.corner_radius_bottom_left = 20
-			draw_style_box(stripe, Rect2(r.position.x, r.position.y, 10.0, r.size.y))
-
-		var top_center_y := r.position.y + (46.0 if has_curse else r.size.y * 0.5)
+		var cy := r.position.y + r.size.y * 0.5
 		var col := Color(cdef.get("color", "3a7fc9"))
-		var ic := Vector2(r.position.x + 56.0, top_center_y)
-		draw_circle(ic, 30.0, col)
-		_card_icon(offer.card, ic, 12.0)
+		var ic := Vector2(r.position.x + 58.0, cy)
+		draw_circle(ic, 31.0, col)
+		_card_icon(offer.card, ic, 12.5)
 
-		# Tiny "+ UPGRADE" mint badge on bargain cards so top vs bottom reads instantly
-		var text_x := r.position.x + 102.0
-		var text_w := r.size.x - 118.0
-		if has_curse:
-			var badge := Rect2(text_x, r.position.y + 12.0, 86.0, 18.0)
-			_rrect(badge, Color(MINT, 0.18), 9.0)
-			_text_b("+ UPGRADE", Vector2(badge.position.x, badge.position.y + 13.0), badge.size.x, 10, MINT.darkened(0.25), HORIZONTAL_ALIGNMENT_CENTER)
-			_text_b(cdef.get("name", offer.card), Vector2(text_x, r.position.y + 52.0), text_w, 22, INK)
-			_text_m(cdef.get("desc", ""), Vector2(text_x, r.position.y + 74.0), text_w, 15, Color("434a57"))
-		else:
-			_text_b(cdef.get("name", offer.card), Vector2(text_x, top_center_y - 4.0), text_w, 22, INK)
-			_text_m(cdef.get("desc", ""), Vector2(text_x, top_center_y + 20.0), text_w, 15, Color("434a57"))
-
-		if has_curse:
-			var udef: Dictionary = run.curse_def(offer.curse)
-			var ucol := Color(udef.get("color", "d94343"))
-			var split_y := r.position.y + 92.0
-			var bot := Rect2(r.position.x, split_y, r.size.x, r.end.y - split_y)
-			# Distinct coral-tinted bottom half with crisp rounded bottom corners
-			var bot_sb := StyleBoxFlat.new()
-			bot_sb.bg_color = Color("f6dfdd")
-			bot_sb.corner_radius_bottom_left = 20
-			bot_sb.corner_radius_bottom_right = 20
-			bot_sb.border_color = CORAL
-			bot_sb.border_width_top = 2
-			bot_sb.border_width_left = 2
-			bot_sb.border_width_right = 2
-			bot_sb.border_width_bottom = 2
-			draw_style_box(bot_sb, bot)
-
-			# Crisp warning triangle icon
-			var tri_c := Vector2(bot.position.x + 34.0, bot.position.y + bot.size.y * 0.5)
-			var tri := PackedVector2Array([
-				tri_c + Vector2(0.0, -13.0),
-				tri_c + Vector2(14.0, 11.0),
-				tri_c + Vector2(-14.0, 11.0),
-			])
-			draw_colored_polygon(tri, ucol)
-			_text_b("!", Vector2(tri_c.x - 10.0, tri_c.y + 8.0), 20.0, 16, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-
-			var ctxt_x := bot.position.x + 60.0
-			var ctxt_w := bot.size.x - 74.0
-			_text_b("CURSE: %s" % udef.get("name", offer.curse), Vector2(ctxt_x, bot.position.y + 27.0), ctxt_w, 13, ucol.darkened(0.28))
-			_text_b(udef.get("desc", ""), Vector2(ctxt_x, bot.position.y + 50.0), ctxt_w, 14, INK)
+		var text_x := r.position.x + 104.0
+		var text_w := r.size.x - 120.0
+		_text_b(cdef.get("name", offer.card), Vector2(text_x, cy - 5.0), text_w, 22, INK)
+		_text_m(cdef.get("desc", ""), Vector2(text_x, cy + 21.0), text_w, 15, Color("434a57"))
 
 	if run.can_dismiss_draft():
 		_later_btn = Rect2(s.x * 0.5 - 78.0, s.y - _safe_bottom - 66.0, 156.0, 44.0)
@@ -658,43 +612,40 @@ func _card_icon(id: String, c: Vector2, r: float) -> void:
 	var w := Color.WHITE
 	match id:
 		"right_on_red":
-			draw_line(c + Vector2(-r, r), c + Vector2(-r, -r * 0.3), w, 5.0)
-			draw_line(c + Vector2(-r, -r * 0.3), c + Vector2(r, -r * 0.3), w, 5.0)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(r * 0.6, -r), c + Vector2(r * 1.5, -r * 0.3), c + Vector2(r * 0.6, r * 0.4)]), w)
-		"green_wave":
-			draw_circle(c + Vector2(-r * 0.85, 0), r * 0.45, w)
-			draw_circle(c + Vector2(r * 0.85, 0), r * 0.45, w)
-			draw_line(c + Vector2(-r * 0.4, 0), c + Vector2(r * 0.4, 0), w, 4.0)
-		"one_way":
-			draw_line(c + Vector2(-r * 1.2, 0), c + Vector2(r * 0.7, 0), w, 5.5)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(r * 0.4, -r * 0.9), c + Vector2(r * 1.4, 0), c + Vector2(r * 0.4, r * 0.9)]), w)
-		"loading_bay":
-			draw_rect(Rect2(c + Vector2(-r * 1.1, -r * 0.6), Vector2(r * 1.5, r * 1.2)), w)
-			draw_rect(Rect2(c + Vector2(r * 0.5, -r * 0.4), Vector2(r * 0.7, r * 0.8)), w)
+			# Combined straight + right-turn lane arrow matching the painted asphalt marking
+			var sx := c.x - r * 0.38
+			draw_line(Vector2(sx, c.y + r * 0.95), Vector2(sx, c.y - r * 0.65), w, 3.8)
+			draw_colored_polygon(PackedVector2Array([
+				Vector2(sx, c.y - r * 1.15),
+				Vector2(sx - r * 0.48, c.y - r * 0.42),
+				Vector2(sx + r * 0.48, c.y - r * 0.42),
+			]), w)
+			draw_line(Vector2(sx, c.y + r * 0.22), Vector2(c.x + r * 0.62, c.y - r * 0.22), w, 3.6)
+			draw_colored_polygon(PackedVector2Array([
+				Vector2(c.x + r * 1.05, c.y - r * 0.48),
+				Vector2(c.x + r * 0.26, c.y - r * 0.56),
+				Vector2(c.x + r * 0.62, c.y + r * 0.16),
+			]), w)
 		"siren_override":
+			# Flat medical cross (+) matching the intersection stencil
 			draw_rect(Rect2(c + Vector2(-r * 0.28, -r * 1.0), Vector2(r * 0.56, r * 2.0)), w)
 			draw_rect(Rect2(c + Vector2(-r * 1.0, -r * 0.28), Vector2(r * 2.0, r * 0.56)), w)
 		"fast_road":
-			# Double speed chevrons
+			# Double speed chevrons (») matching the lane markings
 			for off in [-r * 0.45, r * 0.35]:
 				draw_line(c + Vector2(off - r * 0.4, -r * 0.75), c + Vector2(off + r * 0.35, 0), w, 4.0)
 				draw_line(c + Vector2(off - r * 0.4, r * 0.75), c + Vector2(off + r * 0.35, 0), w, 4.0)
 		"fast_intersection":
-			# Lightning bolt for quick clearing
-			var bolt := PackedVector2Array([
-				c + Vector2(r * 0.2, -r * 1.2),
-				c + Vector2(-r * 0.75, r * 0.1),
-				c + Vector2(0.0, r * 0.1),
-				c + Vector2(-r * 0.2, r * 1.2),
-				c + Vector2(r * 0.75, -r * 0.1),
-				c + Vector2(0.0, -r * 0.1),
-			])
-			draw_colored_polygon(bolt, w)
+			# Diagonal box-junction hatch (X in a square) matching the intersection marking
+			var h := r * 0.88
+			draw_rect(Rect2(c - Vector2(h, h), Vector2(h * 2.0, h * 2.0)), w, false, 3.2)
+			draw_line(c + Vector2(-h, -h), c + Vector2(h, h), w, 3.0)
+			draw_line(c + Vector2(h, -h), c + Vector2(-h, h), w, 3.0)
 		"patience":
-			# Minimal clock dial for extra patience
-			draw_arc(c, r * 1.05, 0.0, TAU, 24, w, 3.6)
-			draw_line(c, c + Vector2(0.0, -r * 0.68), w, 3.2)
-			draw_line(c, c + Vector2(r * 0.52, 0.0), w, 3.2)
+			# Clock dial matching the curb corner stencil
+			draw_arc(c, r * 1.02, 0.0, TAU, 24, w, 3.4)
+			draw_line(c, c + Vector2(0.0, -r * 0.65), w, 3.2)
+			draw_line(c, c + Vector2(r * 0.50, 0.0), w, 3.2)
 		"extra_life":
 			_heart(c, r * 1.1, w)
 		_:

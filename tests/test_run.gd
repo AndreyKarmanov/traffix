@@ -594,7 +594,7 @@ func test_run_ends_when_the_game_is_lost() -> void:
 
 func test_card_data_is_complete() -> void:
 	var r = _run_object()
-	a.is_true(r.cards.size() >= 9 and not r.cards.any(func(c): return c.id == "early_risers"))
+	a.is_true(r.cards.size() == 6 and not r.cards.any(func(c): return c.id == "early_risers"))
 	for c in r.cards:
 		for key in ["id", "name", "desc", "target", "weight", "color", "start", "per_cars"]:
 			a.is_true(c.has(key), "%s has %s" % [c.get("id", "?"), key])

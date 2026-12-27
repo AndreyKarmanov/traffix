@@ -252,6 +252,7 @@ func tick(dt: float) -> void:
 	for lane in lanes:
 		_update_lane(lane, dt)
 	_update_spawning(dt)
+	_update_parking_lots(dt)
 	_update_curses(dt)
 	_check_explosions()
 	_update_hazards(dt)
@@ -338,6 +339,7 @@ func pending_count() -> int:
 func new_car(route: Array, origin_house = null, dest_house = null):
 	var car = Car.new()
 	car.id = _next_car_id
+	car.color_idx = car.id
 	_next_car_id += 1
 	car.route = route
 	car.lane = route[0]
@@ -524,8 +526,9 @@ func _flow_phase() -> int:
 	var home := 0
 	var out := 0
 	for h in houses:
-		home += h.at_home
-		out += h.away
+		if h.kind == "house":
+			home += h.at_home
+			out += h.away
 	if home + out == 0:
 		return Phase.NORMAL
 	return Phase.MORNING if rng.randf() * (home + out) < home else Phase.EVENING
@@ -551,29 +554,55 @@ func _pick_house_weighted(pool: Array):
 	return pool[0]
 
 
+func _has_city_buildings() -> bool:
+	for h in houses:
+		if h.kind != "house":
+			return true
+	return false
+
+
+func _pick_city_dest(from_lane, allow_lots: bool, lot_chance: float, shop_chance: float):
+	var info: Dictionary = _routes_from(from_lane)
+	if allow_lots and rng.randf() < lot_chance:
+		var lots: Array = houses.filter(func(h): return h.can_accept_parked() and info.dist.has(h.home_lane.id) and (h.home_lane != from_lane or h.home_s > 2.0))
+		if not lots.is_empty():
+			return _pick(lots)
+	if rng.randf() < shop_chance:
+		var shops: Array = houses.filter(func(h): return h.is_destination_only() and info.dist.has(h.home_lane.id) and (h.home_lane != from_lane or h.home_s > 2.0))
+		if not shops.is_empty():
+			return _pick(shops)
+	return null
+
+
 func _make_trip(ph: int) -> Array:
+	var city_mix: bool = flow and _has_city_buildings()
 	match ph:
 		Phase.MORNING:
-			var pool: Array = houses.filter(func(h): return h.at_home > 0 and not h.lane.one_way_closed)
+			var pool: Array = houses.filter(func(h): return h.can_spawn_commuter() and h.at_home > 0 and not h.lane.one_way_closed)
 			if pool.is_empty():
 				return []
 			var h = _pick_house_weighted(pool)
 			var info: Dictionary = _routes_from(h.lane)
-			var dests: Array = _exits.filter(func(l): return info.dist.has(l.id))
-			if dests.is_empty():
-				return []
-			var far_exit = _pick_far(dests, func(l): return info.dist[l.id])
 			var n: int = h.at_home if h.burst else 1
 			h.burst = false
+			var city_dest = _pick_city_dest(h.lane, true, 0.45, 0.64) if (city_mix and n == 1) else null
+			var dests: Array = _exits.filter(func(l): return info.dist.has(l.id))
+			if city_dest == null and dests.is_empty():
+				return []
+			var far_exit = _pick_far(dests, func(l): return info.dist[l.id]) if not dests.is_empty() else null
 			var cars: Array = []
 			for k in n:
 				h.at_home -= 1
-				var c = new_car(choose_route(h.lane, far_exit), h, null)
+				var c
+				if city_dest != null:
+					c = new_car(choose_route(h.lane, city_dest.home_lane), h, city_dest)
+				else:
+					c = new_car(choose_route(h.lane, far_exit), h, null)
 				c.burst = n > 1
 				cars.append(c)
 			return cars
 		Phase.EVENING:
-			var pool: Array = houses.filter(func(h): return h.away > 0 and not h.home_lane.one_way_closed)
+			var pool: Array = houses.filter(func(h): return h.kind == "house" and h.away > 0 and not h.home_lane.one_way_closed)
 			if pool.is_empty():
 				return []
 			var h = _pick_house_weighted(pool)
@@ -595,20 +624,26 @@ func _make_trip(ph: int) -> Array:
 		return []
 	var freight_entries: Array = origins.filter(func(l): return l.freight_corridor)
 	var entry = _pick(freight_entries) if not freight_entries.is_empty() and rng.randf() < 0.45 else _pick(origins)
-	var info2: Dictionary = _routes_from(entry)
-	var c = new_car(choose_route(entry, _pick_far(_reachable_exits(entry), func(l): return info2.dist[l.id])))
+	var city_dest2 = _pick_city_dest(entry, true, 0.38, 0.52) if city_mix else null
+	var c
+	if city_dest2 != null:
+		c = new_car(choose_route(entry, city_dest2.home_lane), null, city_dest2)
+	else:
+		var info2: Dictionary = _routes_from(entry)
+		c = new_car(choose_route(entry, _pick_far(_reachable_exits(entry), func(l): return info2.dist[l.id])))
 	if entry.freight_corridor and rng.randf() < 0.65:
 		_apply_type(c, {"id": "slow", "speed": 0.62, "length": 1.65})
 	return [c]
 
 
-## A truck enters from outside and heads for a random house.
+## A truck enters from outside and heads for a random house or shop/office (skips parking lots).
 func _make_delivery_trip(kind: Dictionary):
-	var origins: Array = _entries.filter(func(l): return not _reachable_houses(l, -1.0).is_empty())
+	var origins: Array = _entries.filter(func(l): return not _reachable_houses(l, -1.0).filter(func(h): return not h.is_parking_lot()).is_empty())
 	if origins.is_empty():
 		return null
 	var entry = _pick(origins)
-	var h = _pick_house_weighted(_reachable_houses(entry, -1.0))
+	var targets: Array = _reachable_houses(entry, -1.0).filter(func(h): return not h.is_parking_lot())
+	var h = _pick_house_weighted(targets)
 	var car = new_car(choose_route(entry, h.home_lane), null, h)
 	car.delivery = true
 	_apply_type(car, kind)
@@ -753,7 +788,7 @@ func _begin_dwell(car) -> void:
 	delivery_count += 1
 	var h = car.dest_house
 	events.append({"type": "delivered", "car_id": car.id, "house_id": h.id})
-	if h != null:
+	if h != null and h.kind == "house":
 		h.deliveries += 1
 		var per_upg: int = maxi(1, int(tuning.deliveries_per_upgrade))
 		if h.level < 3 and h.deliveries >= h.level * per_upg:
@@ -765,10 +800,10 @@ func _begin_dwell(car) -> void:
 			events.append({"type": "house_upgraded", "house_id": h.id, "level": h.level, "at": house_center(h)})
 
 
-## After a stop the truck visits one more house or heads for the exit. False if stuck.
+## After a stop the truck visits one more house/shop/office or heads for the exit. False if stuck.
 func _plan_next_leg(car) -> bool:
 	var lane = car.lane
-	var options: Array = _reachable_houses(lane, car.s + 1.0).filter(func(h): return h != car.dest_house)
+	var options: Array = _reachable_houses(lane, car.s + 1.0).filter(func(h): return h != car.dest_house and not h.is_parking_lot())
 	if not options.is_empty() and rng.randf() < tuning.truck_continue_chance:
 		var h = _pick(options)
 		car.route.append_array(choose_route(lane, h.home_lane).slice(1))
@@ -904,16 +939,32 @@ func _update_box(node, dt: float) -> void:
 
 func _arrive_home(car) -> void:
 	var h = car.dest_house
-	h.at_home += 1
-	arrived_count += 1
-	if h.level == 2:
+	if h.is_parking_lot():
+		if h.parked.size() < h.capacity:
+			h.parked.append({
+				"color_idx": car.color_idx if car.color_idx >= 0 else car.id,
+				"type_id": car.type_id,
+				"speed": car.speed,
+				"length": car.length,
+			})
+		arrived_count += 1
+		_completed(car)
+	elif h.is_destination_only():
+		arrived_count += 1
 		bonus_points += 1
-	elif h.level >= 3 or h.is_hub:
-		bonus_points += 2
-	_completed(car)
+		_completed(car)
+	else:
+		h.at_home += 1
+		arrived_count += 1
+		if h.level == 2:
+			bonus_points += 1
+		elif h.level >= 3 or h.is_hub:
+			bonus_points += 2
+		_completed(car)
 	events.append({
 		"type": "arrived",
 		"car_id": car.id,
+		"color_idx": car.color_idx if car.color_idx >= 0 else car.id,
 		"house_id": h.id,
 		"at": car.lane.point_at(car.s),
 		"heading": car.lane.heading_at(car.s),
@@ -922,6 +973,88 @@ func _arrive_home(car) -> void:
 		"type_id": car.type_id,
 		"convoy_id": car.convoy_id,
 	})
+
+
+func _update_parking_lots(dt: float) -> void:
+	for h in houses:
+		if not h.is_parking_lot():
+			continue
+		if h.parked.size() >= h.capacity:
+			if h.burst_timer <= 0.0:
+				h.burst_timer = House.BURST_DELAY
+				events.append({"type": "lot_full", "house_id": h.id, "at": house_center(h)})
+			else:
+				h.burst_timer -= dt
+				if h.burst_timer <= 0.0:
+					release_parking_lot(h.id, false)
+		else:
+			h.burst_timer = 0.0
+
+
+func tap_parking_lot(p: Vector2, max_dist: float = 10.5) -> bool:
+	var best_id := -1
+	var best_d := max_dist
+	for h in houses:
+		if h.can_manual_release():
+			var d: float = house_center(h).distance_to(p)
+			if d <= best_d:
+				best_d = d
+				best_id = h.id
+	if best_id < 0:
+		return false
+	return release_parking_lot(best_id, true)
+
+
+func release_parking_lot(house_id: int, manual: bool = true) -> bool:
+	if house_id < 0 or house_id >= houses.size():
+		return false
+	var h = houses[house_id]
+	if not h.can_manual_release():
+		return false
+	var batch: Array = h.parked.duplicate()
+	h.parked.clear()
+	h.burst_timer = 0.0
+	var key := "h%d" % h.id
+	if not _requests.has(key):
+		_requests[key] = []
+	var info: Dictionary = _routes_from(h.lane)
+	var exits: Array = _exits.filter(func(l): return info.dist.has(l.id))
+	var shops: Array = houses.filter(func(d): return d.is_destination_only() and info.dist.has(d.home_lane.id) and (d.home_lane != h.lane or d.home_s > h.lane_s + 2.0))
+	var homes: Array = houses.filter(func(d): return d.kind == "house" and info.dist.has(d.home_lane.id) and (d.home_lane != h.lane or d.home_s > h.lane_s + 2.0))
+	var released := 0
+	for entry in batch:
+		var dest_h = null
+		var route: Array = []
+		var roll := rng.randf()
+		if roll < 0.55 and not shops.is_empty():
+			dest_h = _pick(shops)
+			route = choose_route(h.lane, dest_h.home_lane)
+		elif roll < 0.80 and not homes.is_empty():
+			dest_h = _pick(homes)
+			route = choose_route(h.lane, dest_h.home_lane)
+		elif not exits.is_empty():
+			route = choose_route(h.lane, _pick_far(exits, func(l): return info.dist[l.id]))
+		elif not shops.is_empty():
+			dest_h = _pick(shops)
+			route = choose_route(h.lane, dest_h.home_lane)
+		elif not homes.is_empty():
+			dest_h = _pick(homes)
+			route = choose_route(h.lane, dest_h.home_lane)
+		else:
+			continue
+		var c = new_car(route, h, dest_h)
+		c.color_idx = int(entry.get("color_idx", c.id))
+		c.type_id = str(entry.get("type_id", "car"))
+		c.speed = float(entry.get("speed", tuning.car_speed))
+		c.pace = 0.0
+		c.length = float(entry.get("length", tuning.car_length))
+		c.gap_behind = tuning.car_spacing + c.length - tuning.car_length
+		c.visited_lot = true
+		c.burst = true
+		_requests[key].append(c)
+		released += 1
+	events.append({"type": "lot_released", "house_id": h.id, "at": house_center(h), "count": released, "manual": manual})
+	return released > 0
 
 
 func _completed(car) -> void:
@@ -1500,8 +1633,10 @@ func build_random_house() -> bool:
 
 
 func _house_fits(road: Dictionary, lane, s: float) -> bool:
+	var is_narrow: bool = bool(road.get("narrow", false))
 	var pose: Dictionary = lane.pose_at(s)
-	var c: Vector2 = pose.pos + Geo.right_of(pose.heading) * tuning.house_offset()
+	var off: float = tuning.house_offset() - (tuning.box_size * 0.14 if is_narrow else 0.0)
+	var c: Vector2 = pose.pos + Geo.right_of(pose.heading) * off
 	for h in houses:
 		if house_center(h).distance_to(c) < 7.0:
 			return false
@@ -1516,7 +1651,8 @@ func _house_fits(road: Dictionary, lane, s: float) -> bool:
 
 func house_center(h) -> Vector2:
 	var pose: Dictionary = h.lane.pose_at(h.lane_s)
-	return pose.pos + Geo.right_of(pose.heading) * tuning.house_offset()
+	var off: float = tuning.house_offset() - (tuning.box_size * 0.14 if h.home_lane == h.lane else 0.0)
+	return pose.pos + Geo.right_of(pose.heading) * off
 
 
 ## Points for the stats screen and the header: cars completed plus mastery bonuses.
@@ -1736,6 +1872,147 @@ func _loop_fits(a, b, bow: float, max_abs_x: float = 44.0) -> bool:
 	for h in houses:
 		if _dist_to_polyline(house_center(h), inner) < 5.0:
 			return false
+	return true
+
+
+static func _pick_open_flank_dir(node, target_dir: Vector2, min_deg: float = 58.0) -> Vector2:
+	var base := target_dir.normalized()
+	for off_deg in [0.0, -12.0, 12.0, -24.0, 24.0, -35.0, 35.0]:
+		var d := base.rotated(deg_to_rad(off_deg)).normalized()
+		var ok := true
+		for arm in node.arms:
+			if absf(arm.dir.angle_to(d)) < deg_to_rad(min_deg):
+				ok = false
+				break
+		if ok:
+			return d
+	return Vector2.ZERO
+
+
+func _scenic_loop_spec(a, b, side: float, sweep: float, wave_amp: float, max_abs_x: float = 46.0) -> Dictionary:
+	if a == b or a.arms.size() >= 4 or b.arms.size() >= 4:
+		return {}
+	var dist: float = a.pos.distance_to(b.pos)
+	if dist < 20.0 or dist > tuning.road_max_length * 1.25:
+		return {}
+	var d_chord: Vector2 = (b.pos - a.pos).normalized()
+	var flank: Vector2 = Geo.right_of(d_chord) * side
+	var d_a := _pick_open_flank_dir(a, flank, 58.0)
+	var d_b := _pick_open_flank_dir(b, flank, 58.0)
+	if d_a == Vector2.ZERO or d_b == Vector2.ZERO:
+		return {}
+	var info := MapBuilder.make_scenic_loop_path(a.pos, b.pos, d_a, d_b, sweep, sweep, wave_amp, 24)
+	var pts: PackedVector2Array = info.path.points
+	for pt in pts:
+		if absf(pt.x) > max_abs_x:
+			return {}
+	# Prevent sharp self-folding kinks
+	for k in range(1, pts.size() - 1):
+		var v0 := (pts[k] - pts[k - 1]).normalized()
+		var v1 := (pts[k + 1] - pts[k]).normalized()
+		if v0.dot(v1) < 0.35:
+			return {}
+	var inner := PackedVector2Array()
+	for k in range(3, pts.size() - 3):
+		inner.append(pts[k])
+	if inner.size() < 2:
+		return {}
+	var mid_n: Vector2 = info.path.pose(info.path.length * 0.5).pos
+	for r in roads:
+		if ((r.a == a and r.b == b) or (r.a == b and r.b == a)) and r.get("narrow", false):
+			if r.has("center_path"):
+				var mid_r: Vector2 = r.center_path.pose(r.center_path.length * 0.5).pos
+				if mid_r.distance_to(mid_n) < 12.0:
+					return {}
+		if r.a == a or r.a == b or r.b == a or r.b == b:
+			var r_mid_pts := PackedVector2Array()
+			var rpts: PackedVector2Array = r.get("center_pts", PackedVector2Array([r.p_a, r.p_b]))
+			if rpts.size() >= 8:
+				for k in range(4, rpts.size() - 4):
+					r_mid_pts.append(rpts[k])
+			elif rpts.size() >= 4:
+				for k in range(2, rpts.size() - 2):
+					r_mid_pts.append(rpts[k])
+			elif rpts.size() == 2:
+				r_mid_pts = PackedVector2Array([rpts[0].lerp(rpts[1], 0.25), rpts[0].lerp(rpts[1], 0.75)])
+			if r_mid_pts.size() >= 2 and _polyline_gap(inner, r_mid_pts) < tuning.box_size * 0.85:
+				return {}
+			continue
+		var other_pts: PackedVector2Array = r.get("center_pts", PackedVector2Array([r.p_a, r.p_b]))
+		if _polyline_gap(inner, other_pts) < tuning.box_size * 1.0:
+			return {}
+	for n in intersections:
+		if n != a and n != b and _dist_to_polyline(n.pos, inner) < tuning.box_size * 1.5:
+			return {}
+	for h in houses:
+		if _dist_to_polyline(house_center(h), inner) < 5.5:
+			return {}
+	return {
+		"a": a.id,
+		"b": b.id,
+		"d_a": d_a,
+		"d_b": d_b,
+		"sweep": sweep,
+		"wave": wave_amp,
+		"info": info,
+	}
+
+
+func build_scenic_one_way_loop(spec: Dictionary) -> bool:
+	var a_id := int(spec.get("a", -1))
+	var b_id := int(spec.get("b", -1))
+	if a_id == b_id or a_id < 0 or b_id < 0 or a_id >= intersections.size() or b_id >= intersections.size():
+		return false
+	var a = intersections[a_id]
+	var b = intersections[b_id]
+	var info: Dictionary = spec.get("info", {})
+	if info.is_empty():
+		return false
+	var arm_a = _add_arm(a, info.d_a, 1) # narrow outbound-only
+	var arm_b = _add_arm(b, info.d_b, -1) # narrow inbound-only
+	var ab = load("res://sim/lane.gd").new()
+	ab.id = lanes.size()
+	lanes.append(ab)
+	var ba = load("res://sim/lane.gd").new()
+	ba.id = lanes.size()
+	lanes.append(ba)
+	MapBuilder.build_narrow_lane(ab, ba, info.path, arm_a, arm_b, a.half, b.half)
+	ab.from_node = a
+	ab.from_arm = arm_a.index
+	ab.to_node = b
+	ab.to_arm = arm_b.index
+	ba.from_node = b
+	ba.from_arm = arm_b.index
+	ba.to_node = a
+	ba.to_arm = arm_a.index
+	ab.opposite = ba
+	ba.opposite = ab
+	arm_a.out_lane = ab
+	arm_a.in_lane = ba
+	arm_b.out_lane = ba
+	arm_b.in_lane = ab
+	var cp = info.path
+	roads.append({
+		"index": roads.size(),
+		"a": a,
+		"b": b,
+		"p_a": a.pos,
+		"p_b": b.pos,
+		"dir": info.d_a,
+		"end_dir": -info.d_b,
+		"expand_pos": b.pos,
+		"expand_s": float(cp.length),
+		"offscreen_tail": 0.0,
+		"is_curved": true,
+		"narrow": true,
+		"center_path": cp,
+		"center_pts": cp.points,
+		"lane_ab": ab,
+		"lane_ba": ba,
+	})
+	_route_cache.clear()
+	stats.roads_built += 1
+	events.append({"type": "road_built", "a": a_id, "b": b_id, "loop": true})
 	return true
 
 

@@ -6,6 +6,7 @@ extends RefCounted
 
 const Geo = preload("res://sim/geo.gd")
 const Geometry = preload("res://render/geometry.gd")
+const CarRenderer = preload("res://render/car_renderer.gd")
 
 const GRASS := Color("dfe8d3")
 const GRASS_PATCH := Color("d4e0c4")
@@ -361,7 +362,7 @@ func _draw_express_accents(ci: CanvasItem, r: Dictionary, box: float, prog: floa
 	var cp = r.center_path
 	var max_s: float = cp.length * prog
 	var off: float = box * 0.44
-	var col := Color(0.16, 0.63, 0.6, 0.55 + 0.2 * sin(clock * 4.5))
+	var col := Color(0.16, 0.72, 0.66, 0.72 + 0.18 * sin(clock * 4.5))
 	var left_pts := PackedVector2Array()
 	var right_pts := PackedVector2Array()
 	var steps := 22
@@ -372,8 +373,33 @@ func _draw_express_accents(ci: CanvasItem, r: Dictionary, box: float, prog: floa
 		left_pts.append(pose.pos - rgt * off)
 		right_pts.append(pose.pos + rgt * off)
 	if left_pts.size() >= 2:
-		ci.draw_polyline(left_pts, col, 0.3, true)
-		ci.draw_polyline(right_pts, col, 0.3, true)
+		ci.draw_polyline(left_pts, col, 0.34, true)
+		ci.draw_polyline(right_pts, col, 0.34, true)
+	# Painted double speed chevrons (») along each active lane
+	var s_lo := 8.5
+	var s_hi := max_s - (8.5 if r.b != null else 2.0)
+	if s_hi <= s_lo + 1.0:
+		return
+	var is_narrow: bool = bool(r.get("narrow", false))
+	var chev_col := Color(0.32, 0.90, 0.80, 0.62)
+	var dist := s_lo + fmod(clock * 5.0, 7.5)
+	var lane_off := 0.0 if is_narrow else box * 0.25
+	while dist < s_hi:
+		var pose: Dictionary = cp.pose(dist)
+		var d: Vector2 = pose.heading
+		var side: Vector2 = Geo.right_of(d)
+		# Forward lane (ab) double chevron
+		for c_off in [-0.55, 0.55]:
+			var c: Vector2 = pose.pos + side * lane_off + d * c_off
+			ci.draw_line(c - d * 0.42 - side * 0.55, c + d * 0.34, chev_col, 0.24)
+			ci.draw_line(c - d * 0.42 + side * 0.55, c + d * 0.34, chev_col, 0.24)
+		# Return lane (ba) double chevron on full two-way roads
+		if not is_narrow and not r.lane_ba.one_way_closed:
+			for c_off in [-0.55, 0.55]:
+				var cb: Vector2 = pose.pos - side * lane_off - d * c_off
+				ci.draw_line(cb + d * 0.42 - side * 0.55, cb - d * 0.34, chev_col, 0.24)
+				ci.draw_line(cb + d * 0.42 + side * 0.55, cb - d * 0.34, chev_col, 0.24)
+		dist += 7.5
 
 
 func _draw_one_way_arrows(ci: CanvasItem, from: Vector2, to: Vector2, d: Vector2, clock: float) -> void:
@@ -441,7 +467,13 @@ func draw_houses(ci: CanvasItem, world, clock: float, offset: Vector2, ppu: floa
 		var pose: Dictionary = h.lane.pose_at(h.lane_s)
 		var c := Geometry.house_center(h, world.tuning)
 		var heading: Vector2 = pose.heading
-		if h.is_hub or h.level >= 3:
+		if h.is_parking_lot():
+			_draw_parking_lot(ci, c, heading, h, clock, offset, ppu)
+		elif h.kind == "shop":
+			_draw_shop_building(ci, c, heading, offset, ppu)
+		elif h.kind == "office":
+			_draw_office_building(ci, c, heading, offset, ppu)
+		elif h.is_hub or h.level >= 3:
 			_draw_hub(ci, c, heading, clock, offset, ppu)
 		elif h.level == 2:
 			_draw_shop_lv2(ci, c, heading, h, offset, ppu, world.tuning.deliveries_per_upgrade)
@@ -451,6 +483,116 @@ func draw_houses(ci: CanvasItem, world, clock: float, offset: Vector2, ppu: floa
 			var pulse := 0.5 + 0.5 * sin(clock * 8.0)
 			var k := 1.0 - clampf(h.surge_timer / 5.0, 0.0, 1.0)
 			ci.draw_arc(c, 4.3, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.15), 24, Color(1.0, 0.52, 0.2, 0.65 + 0.35 * pulse), 0.55)
+
+
+func _draw_parking_lot(ci: CanvasItem, c: Vector2, t: Vector2, h, clock: float, offset: Vector2, ppu: float) -> void:
+	var cap: int = clampi(int(h.capacity), 3, 5)
+	var lot_w: float = 1.65 * float(cap) + 0.9
+	var lot_h: float = 4.6
+	var frame := Transform2D(t * 1.15, Geo.right_of(t) * 1.15, c)
+	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
+
+	# Full countdown amber ring OR tap-ready teal glow (>= 1 parked car)
+	if h.burst_timer > 0.0:
+		var pulse := 0.5 + 0.5 * sin(clock * 12.0)
+		var k := 1.0 - clampf(h.burst_timer / 3.0, 0.0, 1.0)
+		ci.draw_arc(c, lot_w * 0.68, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.08), 28, Color("ffbe33", 0.72 + 0.28 * pulse), 0.58)
+	elif h.can_manual_release():
+		var pulse := 0.5 + 0.5 * sin(clock * 4.2)
+		ci.draw_arc(c, lot_w * 0.64, 0.0, TAU, 28, Color(0.20, 0.78, 0.55, 0.38 + 0.26 * pulse), 0.36)
+
+	ci.draw_set_transform_matrix(base * frame)
+	# Driveway apron + blue 'P' entrance stencil
+	ci.draw_rect(Rect2(-1.35, -3.55, 2.7, 1.55), Color("d5d3ca"))
+	ci.draw_circle(Vector2(0.0, -2.8), 0.68, Color("2e77c9"))
+	# Crisp miniature 'P' glyph drawn geometrically
+	ci.draw_line(Vector2(-0.22, -2.42), Vector2(-0.22, -3.16), Color.WHITE, 0.18)
+	ci.draw_arc(Vector2(0.02, -2.96), 0.22, -PI * 0.5, PI * 0.5, 10, Color.WHITE, 0.16)
+	ci.draw_line(Vector2(-0.22, -3.16), Vector2(0.02, -3.16), Color.WHITE, 0.16)
+	ci.draw_line(Vector2(-0.22, -2.74), Vector2(0.02, -2.74), Color.WHITE, 0.16)
+
+	# Drop shadow + raised cream curb + slate asphalt lot
+	var hw := lot_w * 0.5
+	var hh := lot_h * 0.5
+	ci.draw_rect(Rect2(-hw + 0.25, -hh + 0.32, lot_w, lot_h), Color(0.12, 0.15, 0.14, 0.22))
+	var rim_col := Color("34b87a") if h.can_manual_release() and h.burst_timer <= 0.0 else (Color("f0a830") if h.burst_timer > 0.0 else Color("ebe7dc"))
+	ci.draw_rect(Rect2(-hw - 0.28, -hh - 0.28, lot_w + 0.56, lot_h + 0.56), rim_col)
+	ci.draw_rect(Rect2(-hw, -hh, lot_w, lot_h), Color("4c525e"))
+
+	# Painted white stalls (variable 3-5)
+	var stall_w: float = (lot_w - 0.6) / float(cap)
+	var start_x: float = -hw + 0.3
+	for k in cap + 1:
+		var sx: float = start_x + k * stall_w
+		ci.draw_line(Vector2(sx, -hh + 1.55), Vector2(sx, hh - 0.22), Color(1, 1, 1, 0.62), 0.12)
+	ci.draw_line(Vector2(start_x, hh - 0.22), Vector2(start_x + cap * stall_w, hh - 0.22), Color(1, 1, 1, 0.35), 0.10)
+
+	# Draw miniature parked cars matching the exact colors of arrived vehicles
+	for i in mini(h.parked.size(), cap):
+		var p: Dictionary = h.parked[i]
+		var px: float = start_x + (float(i) + 0.5) * stall_w
+		var py: float = hh - 1.48
+		var cidx := int(p.get("color_idx", i))
+		var col: Color = CarRenderer.CAR_COLORS[posmod(cidx, CarRenderer.CAR_COLORS.size())]
+		if str(p.get("type_id", "car")) == "fast":
+			col = Color("ff4d6d")
+		elif str(p.get("type_id", "car")) == "convoy":
+			col = Color("f6c945")
+		ci.draw_rect(Rect2(px - 0.56, py - 0.92, 1.12, 1.84), col.darkened(0.28))
+		ci.draw_rect(Rect2(px - 0.46, py - 0.80, 0.92, 1.60), col)
+		ci.draw_rect(Rect2(px - 0.34, py - 0.52, 0.68, 0.38), Color("2b384c"))
+		ci.draw_rect(Rect2(px - 0.34, py + 0.24, 0.68, 0.26), Color("2b384c"))
+		ci.draw_rect(Rect2(px - 0.36, py - 0.16, 0.72, 0.42), col.lightened(0.22))
+
+	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
+
+
+func _draw_shop_building(ci: CanvasItem, c: Vector2, t: Vector2, offset: Vector2, ppu: float) -> void:
+	var frame := Transform2D(t * 1.32, Geo.right_of(t) * 1.32, c)
+	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
+	ci.draw_set_transform_matrix(base * frame)
+	# Warm patio apron
+	ci.draw_rect(Rect2(-1.8, -3.55, 3.6, 1.7), Color("e7dfd0"))
+	# Outdoor cafe patio umbrellas (distinct Shop/Cafe cue!)
+	for ux in [-1.15, 1.15]:
+		var up := Vector2(ux, -2.75)
+		ci.draw_circle(up + Vector2(0.12, 0.16), 0.56, Color(0.12, 0.14, 0.16, 0.18))
+		ci.draw_circle(up, 0.54, Color("e66756") if ux < 0.0 else Color("f2b749"))
+		ci.draw_circle(up, 0.16, Color("fff8ee"))
+	# Drop shadow + warm walls + cozy terracotta-cream flat roof
+	ci.draw_rect(Rect2(-2.1, -1.75, 4.9, 4.7), Color(0.12, 0.14, 0.16, 0.22))
+	ci.draw_rect(Rect2(-2.45, -2.15, 4.9, 4.35), Color("faf4e8"))
+	ci.draw_rect(Rect2(-2.1, -1.8, 4.2, 3.65), Color("c47858"))
+	# Striped cream/coral cafe awning facing road
+	for k in 5:
+		var acol := Color("fff8ee") if k % 2 == 0 else Color("d15447")
+		ci.draw_rect(Rect2(-2.2 + k * 0.88, -2.32, 0.88, 0.72), acol)
+	# Warm roof skylight
+	ci.draw_rect(Rect2(-0.8, -0.35, 1.6, 1.25), Color("f2d08b"))
+	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
+
+
+func _draw_office_building(ci: CanvasItem, c: Vector2, t: Vector2, offset: Vector2, ppu: float) -> void:
+	var frame := Transform2D(t * 1.36, Geo.right_of(t) * 1.36, c)
+	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
+	ci.draw_set_transform_matrix(base * frame)
+	# Clean paved courtyard + entrance canopy + green planters
+	ci.draw_rect(Rect2(-2.0, -3.55, 4.0, 1.65), Color("d8dde2"))
+	ci.draw_rect(Rect2(-0.9, -2.75, 1.8, 0.72), Color("53697a"))
+	for px in [-1.55, 1.55]:
+		ci.draw_rect(Rect2(px - 0.34, -3.15, 0.68, 0.68), Color("ece8df"))
+		ci.draw_circle(Vector2(px, -2.81), 0.28, Color("6ca364"))
+	# Drop shadow + modern concrete trim + slate-blue glass roof
+	ci.draw_rect(Rect2(-2.15, -1.7, 4.95, 4.85), Color(0.10, 0.14, 0.18, 0.24))
+	ci.draw_rect(Rect2(-2.45, -2.15, 4.9, 4.55), Color("e5eaee"))
+	ci.draw_rect(Rect2(-2.1, -1.8, 4.2, 3.85), Color("4f7088"))
+	# Architectural glass skylight panels with crisp diagonal reflection sheen
+	for kx in 2:
+		for ky in 2:
+			ci.draw_rect(Rect2(-1.75 + kx * 1.82, -1.45 + ky * 1.65, 1.62, 1.42), Color("7da7c4"))
+	ci.draw_line(Vector2(-1.75, 0.6), Vector2(0.85, -1.45), Color(1, 1, 1, 0.32), 0.36)
+	ci.draw_line(Vector2(-0.35, 1.6), Vector2(1.75, -0.15), Color(1, 1, 1, 0.24), 0.26)
+	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
 
 
 func _draw_house_at(ci: CanvasItem, c: Vector2, t: Vector2, roof: Color, h, offset: Vector2, ppu: float, per_upg: int) -> void:

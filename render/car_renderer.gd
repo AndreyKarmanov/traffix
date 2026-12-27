@@ -54,6 +54,7 @@ func spawn_parking_car(e: Dictionary) -> void:
 	var p0: Vector2 = at - heading * (length * 0.5)
 	_parking_cars.append({
 		"id": int(e.get("car_id", 0)),
+		"color_idx": int(e.get("color_idx", e.get("car_id", 0))),
 		"p0": p0,
 		"c": p0 + heading * 2.6,
 		"p2": house_pos,
@@ -106,7 +107,8 @@ func _draw_parking_one(ci: CanvasItem, p: Dictionary, clock: float, offset: Vect
 
 	ci.draw_set_transform_matrix(base * frame)
 
-	var col: Color = CAR_COLORS[int(p.id) % CAR_COLORS.size()]
+	var cidx := int(p.get("color_idx", p.id))
+	var col: Color = CAR_COLORS[posmod(cidx, CAR_COLORS.size())]
 	if p.type_id == "fast":
 		col = Color("ff4d6d")
 	elif p.type_id == "convoy":
@@ -152,7 +154,8 @@ func _draw_one(ci: CanvasItem, car, world, clock: float, offset: Vector2, ppu: f
 			var u := clampf(travel / PULL_OUT_DIST, 0.0, 1.0)
 			var start_pose: Dictionary = car.lane.pose_at(car.origin_house.lane_s)
 			var join_pose: Dictionary = car.lane.pose_at(minf(car.lane.length, car.origin_house.lane_s + PULL_OUT_DIST))
-			var p0: Vector2 = start_pose.pos + Geo.right_of(start_pose.heading) * (world.tuning.house_offset() * 0.85)
+			var off: float = world.tuning.house_offset() - (world.tuning.box_size * 0.14 if car.origin_house.home_lane == car.origin_house.lane else 0.0)
+			var p0: Vector2 = start_pose.pos + Geo.right_of(start_pose.heading) * (off * 0.85)
 			var cp: Vector2 = start_pose.pos + start_pose.heading * 1.4
 			var p2: Vector2 = join_pose.pos - join_pose.heading * (car.length * 0.5)
 			pos = p0.lerp(cp, u).lerp(cp.lerp(p2, u), u)
@@ -164,12 +167,13 @@ func _draw_one(ci: CanvasItem, car, world, clock: float, offset: Vector2, ppu: f
 				var ft := clampf(u / 0.18, 0.0, 1.0)
 				extra_scale = lerpf(0.84, 1.0, ft)
 				body_alpha = lerpf(0.58, 1.0, ft)
-	# Subtle pre-arrival lean into the left turn just before reaching a house
+	# Subtle pre-arrival lean into the turn just before reaching a building
 	elif not car.delivery and car.dest_house != null and car.is_on_last_lane() and car.place == Car.Place.LANE:
 		var dist: float = car.dest_house.home_s - car.s
 		if dist >= 0.0 and dist < 2.4:
 			var pre_t := 1.0 - dist / 2.4
-			h = h.rotated(-0.32 * pre_t * pre_t)
+			var lean_sign := 1.0 if car.dest_house.home_lane == car.dest_house.lane else -1.0
+			h = h.rotated(lean_sign * 0.32 * pre_t * pre_t)
 			rgt = Geo.right_of(h)
 
 	# Loading bay pull-aside offset when a truck is dwelling on a loading_bay lane
@@ -238,7 +242,8 @@ func _draw_one(ci: CanvasItem, car, world, clock: float, offset: Vector2, ppu: f
 	elif car.delivery:
 		_draw_truck_body(ci, hl, hw, w)
 	else:
-		var col: Color = CAR_COLORS[car.id % CAR_COLORS.size()]
+		var cidx: int = car.color_idx if car.color_idx >= 0 else car.id
+		var col: Color = CAR_COLORS[posmod(cidx, CAR_COLORS.size())]
 		if car.type_id == "fast":
 			col = Color("ff4d6d")
 		elif car.type_id == "convoy":

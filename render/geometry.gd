@@ -20,8 +20,10 @@ static func car_pose(car, _tuning) -> Dictionary:
 	return pose
 
 
-## Centre of a house, beside the road on the right of its departure lane.
+## Centre of a building, beside the road on the right of its departure lane.
+## On narrow one-way roads (lane == home_lane), tuck slightly closer to the curb.
 static func house_center(house, tuning) -> Vector2:
 	var lane = house.lane
 	var pose: Dictionary = lane.pose_at(house.lane_s)
-	return pose.pos + Geo.right_of(pose.heading) * tuning.house_offset()
+	var off: float = tuning.house_offset() - (tuning.box_size * 0.14 if house.home_lane == house.lane else 0.0)
+	return pose.pos + Geo.right_of(pose.heading) * off

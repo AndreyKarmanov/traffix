@@ -128,14 +128,13 @@ func test_light_holds_red_until_box_clears() -> void:
 func test_active_assist_cards_only() -> void:
 	var r = Run.new(Tuning.load_default(), 3)
 	var ids: Array = r.cards.map(func(c): return str(c.id))
-	for banned in ["overpass", "roundabout", "stop_sign"]:
+	a.eq(ids.size(), 6, "trimmed to exact 6-card core pool")
+	for banned in ["overpass", "roundabout", "stop_sign", "shortcut_road", "one_way", "loading_bay", "green_wave"]:
 		a.is_true(not ids.has(banned), "%s removed from active pool" % banned)
-	for kept in ["fast_road", "fast_intersection", "patience", "right_on_red", "green_wave", "siren_override"]:
+	for kept in ["right_on_red", "fast_intersection", "fast_road", "patience", "siren_override", "extra_life"]:
 		a.is_true(ids.has(kept), "%s present in active pool" % kept)
 	for c in r.cards:
 		a.is_true(str(c.desc).split(" ", false).size() <= 6, "card %s desc concise: %s" % [c.id, c.desc])
-	for cu in r.curses:
-		a.is_true(str(cu.desc).split(" ", false).size() <= 7, "curse %s desc concise: %s" % [cu.id, cu.desc])
 
 
 # --- Curved roads & organic city expansion ------------------------------------
@@ -531,7 +530,7 @@ func test_pickups_spawn_on_wave_and_trigger_draft_on_tap() -> void:
 			if not tgts.is_empty():
 				r.place_target(tgts[0])
 	a.eq(r.state, Run.State.PLAYING)
-	# Wave 2 complete -> wave 3 (odd wave: weaves loop instead of adding new junction, drops Bargain pickup!)
+	# Wave 2 complete -> wave 3 (odd wave: weaves loop instead of adding new junction, drops pure upgrade pickup!)
 	var taps_before: int = CityExpander.tappable_count(r.world)
 	r.world.stats.completed = r.wave_target
 	r.advance(0.1)
@@ -540,14 +539,98 @@ func test_pickups_spawn_on_wave_and_trigger_draft_on_tap() -> void:
 	a.eq(r.wave, 3)
 	a.eq(CityExpander.tappable_count(r.world), taps_before, "odd wave 3 does not add a tappable junction")
 	a.eq(r.pickups.size(), 1)
-	a.is_true(r.pickups[0].bargain, "wave 3 pickup is a Bargain Draft")
+	a.eq(r.pickups[0].bargain, false, "wave 3 pickup is a pure upgrade (curses removed)")
 	a.is_true(r.tap_pickup(r.pickups[0].pos))
-	a.is_true(r.draft_offers.any(func(o): return o.curse != ""), "wave 3 Bargain Draft pairs curses with upgrades")
+	a.is_true(r.draft_offers.all(func(o): return o.curse == ""), "wave 3 draft has zero curses")
 	# Cap at max_pickups = 2
 	r.dismiss_draft()
-	a.is_true(r._spawn_pickup(true))
+	a.is_true(r._spawn_pickup(false))
 	a.eq(r.pickups.size(), 2)
-	a.is_true(not r._spawn_pickup(true), "respects max_pickups cap of 2")
+	a.is_true(not r._spawn_pickup(false), "respects max_pickups cap of 2")
+
+
+func test_parking_lot_fills_manual_release_and_full_auto_burst() -> void:
+	var m := CityExpander.initial_map(1) # Park Split Boulevard
+	var w = World.new(Tuning.load_default(), 1, m)
+	w.spawning_enabled = false
+	var lots: Array = w.houses.filter(func(h): return h.is_parking_lot())
+	a.eq(lots.size(), 1, "starter has 1 parking lot")
+	var lot = lots[0]
+	a.is_true(lot.capacity >= 3 and lot.capacity <= 5, "variable parking lot capacity 3..5 (%d)" % lot.capacity)
+	a.is_true(not lot.can_manual_release(), "empty lot cannot be released")
+	# Park 1 car preserving color_idx
+	var c1 = w.new_car([lot.home_lane], null, lot)
+	c1.color_idx = 4
+	w._arrive_home(c1)
+	a.eq(lot.parked.size(), 1)
+	a.is_true(lot.can_manual_release(), "lot can be manually released with >= 1 car")
+	a.is_true(w.tap_parking_lot(w.house_center(lot)), "manual tap releases lot")
+	a.eq(lot.parked.size(), 0, "lot cleared after manual release")
+	var q: Array = w._requests.get("h%d" % lot.id, [])
+	a.eq(q.size(), 1, "released car queued onto lane")
+	a.eq(q[0].color_idx, 4, "car color preserved across parking & release")
+	a.is_true(q[0].visited_lot, "released car marked visited_lot")
+	# Fill lot to capacity -> verify auto-burst countdown and trigger
+	for k in lot.capacity:
+		var ck = w.new_car([lot.home_lane], null, lot)
+		w._arrive_home(ck)
+	w.tick(World.STEP)
+	a.is_true(lot.burst_timer > 0.0, "full lot starts auto-burst countdown")
+	var saw_full := w.drain_events().any(func(e): return e.type == "lot_full" and e.house_id == lot.id)
+	a.is_true(saw_full, "lot_full event emitted")
+	_run(w, 3.2)
+	a.eq(lot.parked.size(), 0, "full lot auto-bursts after countdown")
+	var saw_rel := w.drain_events().any(func(e): return e.type == "lot_released" and e.house_id == lot.id and not e.manual)
+	a.is_true(saw_rel, "auto lot_released event emitted")
+
+
+func test_shops_and_offices_receive_cars_without_spawning() -> void:
+	for seed_val in 4:
+		var m := CityExpander.initial_map(seed_val)
+		var w = World.new(Tuning.load_default(), seed_val, m)
+		var shops: Array = w.houses.filter(func(h): return h.kind == "shop")
+		var offices: Array = w.houses.filter(func(h): return h.kind == "office")
+		var lots: Array = w.houses.filter(func(h): return h.is_parking_lot())
+		var homes: Array = w.houses.filter(func(h): return h.kind == "house")
+		a.eq(shops.size(), 1, "seed %d has 1 shop" % seed_val)
+		a.eq(offices.size(), 1, "seed %d has 1 office" % seed_val)
+		a.eq(lots.size(), 1, "seed %d has 1 parking lot" % seed_val)
+		a.eq(homes.size(), 2, "seed %d has 2 houses" % seed_val)
+		for d in shops + offices:
+			a.eq(d.at_home, 0, "destination building starts with 0 residents")
+			a.is_true(not d.can_spawn_commuter(), "shop/office never spawns commuters")
+			var before_pts: int = w.bonus_points
+			var visitor = w.new_car([d.home_lane], null, d)
+			w._arrive_home(visitor)
+			a.eq(d.at_home, 0, "arriving at shop/office does not fill at_home")
+			a.is_true(w.bonus_points > before_pts, "arriving at shop/office awards bonus point")
+
+
+func test_scenic_loops_enforce_wide_entry_angles_and_curviness() -> void:
+	var r = Run.new(Tuning.load_default(), 3)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+	a.is_true(CityExpander.expand(r.world, rng).ok)
+	a.is_true(CityExpander.expand_loop(r.world, rng).ok)
+	var loops: Array = r.world.roads.filter(func(rd): return bool(rd.get("narrow", false)))
+	a.is_true(not loops.is_empty(), "scenic loop created")
+	for n in r.world.intersections:
+		for i in n.arms.size():
+			for j in range(i + 1, n.arms.size()):
+				var ai = n.arms[i]
+				var aj = n.arms[j]
+				if ai.one_way != 0 or aj.one_way != 0:
+					var deg := rad_to_deg(absf(ai.dir.angle_to(aj.dir)))
+					a.is_true(deg >= 55.0, "scenic loop arm angle %.1f° >= 55° at node %d" % [deg, n.id])
+	for lr in loops:
+		var cp = lr.center_path
+		var p0: Vector2 = cp.pose(0.0).pos
+		var p1: Vector2 = cp.pose(cp.length).pos
+		var max_bow := 0.0
+		for i in 15:
+			var pm: Vector2 = cp.pose(cp.length * float(i) / 14.0).pos
+			max_bow = maxf(max_bow, r.world._dist_to_segment(pm, p0, p1))
+		a.is_true(max_bow > 8.0, "scenic loop bows boldly away from chord (max_bow=%.1f)" % max_bow)
 
 
 func test_slower_expansion_caps_at_4_nodes() -> void:

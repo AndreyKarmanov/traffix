@@ -101,6 +101,30 @@ static func make_bow_path(p_a: Vector2, p_b: Vector2, bow: float, steps: int = 2
 	return {"path": cp, "ctrl": ctrl, "d_a": d_a, "d_b": d_b}
 
 
+## Build a bold sweeping cubic Bezier scenic loop connecting `p_a` -> `p_b` with
+## explicit open-flank arm tangents (`d_a`, `d_b` outward from nodes a & b) and
+## an optional C1-preserving S-wave meander in the middle.
+static func make_scenic_loop_path(p_a: Vector2, p_b: Vector2, d_a: Vector2, d_b: Vector2, handle_a: float, handle_b: float, wave_amp: float = 0.0, steps: int = 28) -> Dictionary:
+	var ua := d_a.normalized()
+	var ub := d_b.normalized()
+	var c1 := p_a + ua * handle_a
+	var c2 := p_b + ub * handle_b
+	var pts: Array = []
+	for i in steps + 1:
+		var t := float(i) / float(steps)
+		var it := 1.0 - t
+		var p := it * it * it * p_a + 3.0 * it * it * t * c1 + 3.0 * it * t * t * c2 + t * t * t * p_b
+		var tang := 3.0 * it * it * (c1 - p_a) + 6.0 * it * t * (c2 - c1) + 3.0 * t * t * (p_b - c2)
+		var td := tang.normalized() if tang.length_squared() > 0.0001 else (p_b - p_a).normalized()
+		if absf(wave_amp) > 0.05:
+			var env := sin(PI * t)
+			p += Geo.right_of(td) * (wave_amp * sin(TAU * t) * env * env)
+		pts.append(p)
+	var cp = Path.from_points(pts)
+	cp.set_end_tangents(ua, -ub)
+	return {"path": cp, "d_a": ua, "d_b": ub}
+
+
 ## Resample existing `ab` and `ba` lanes parallel to `center_path`, snapped cleanly to arm endpoints
 ## with exact C1 endpoint tangents matching the intersection arms.
 static func resample_curved_lanes(ab, ba, center_path, arm_a, arm_b, lw: float, half_a: float, half_b: float) -> void:
@@ -328,7 +352,9 @@ static func build(map: Dictionary, tuning) -> Dictionary:
 		else:
 			at_s = float(h.at)
 		var residents := int(h.get("residents", tuning.house_residents))
-		houses.append(House.new(houses.size(), lane, at_s, residents))
+		var kind: String = str(h.get("kind", "house"))
+		var cap: int = int(h.get("capacity", 4))
+		houses.append(House.new(houses.size(), lane, at_s, residents, kind, cap))
 
 	var islands: Array = []
 	for isl in map.get("park_islands", []):

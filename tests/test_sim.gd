@@ -390,4 +390,4 @@ func test_tuning_loads_from_json() -> void:
 	var t = Tuning.load_default()
 	a.near(t.car_speed, 8.0)
 	a.near(t.red_light_limit, 9.0)
-	a.near(t.spawn_interval, 2.1)
+	a.near(t.spawn_interval, 2.5)
