@@ -53,6 +53,13 @@ func populate_scenery(world, seed_val: int = 1) -> void:
 			if _scenery_clear(world, p, r + 5.5):
 				_ponds.append({"pos": p, "r": r, "angle": rng.randf() * TAU})
 				break
+	# Add cozy pond + neatly tucked north/south trees inside Park-Split couplet islands
+	for isl in world.park_islands:
+		var ip: Vector2 = isl.pos
+		var ir: float = float(isl.get("r", 3.8))
+		_ponds.append({"pos": ip, "r": ir * 0.68, "angle": 0.4})
+		_trees.append({"pos": ip + Vector2(0.0, -ir * 1.18), "r": 1.28, "shade": 0.25})
+		_trees.append({"pos": ip + Vector2(0.0, ir * 1.18), "r": 1.22, "shade": 0.58})
 	for i in 95:
 		var p := Vector2(rng.randf_range(bounds.position.x, bounds.end.x), rng.randf_range(bounds.position.y, bounds.end.y))
 		var r := rng.randf_range(1.6, 2.9)
@@ -208,48 +215,64 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 	var half := box / 2.0
 	var curb_w := box + 2.2
 
-	# 1. Ground shadow under curbs (crisp ribbon geometry, zero AA blur)
+	# 1. Ground shadow under curbs (crisp ribbon geometry; half-width for narrow one-way roads)
 	var sh := Vector2(0.4, 0.65)
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
 		var pts := _with_visual_bleed(r, _road_polyline(r, prog), prog)
-		_draw_road_ribbon(ci, pts, curb_w + 0.3, CURB_SHADOW, r.a != null, r.b != null, sh)
+		var is_narrow: bool = bool(r.get("narrow", false))
+		var r_box: float = box * 0.56 if is_narrow else box
+		var r_curb: float = (r_box + 1.7) if is_narrow else curb_w
+		_draw_road_ribbon(ci, pts, r_curb + 0.3, CURB_SHADOW, r.a != null, r.b != null, sh)
 	for n in world.intersections:
-		ci.draw_circle(n.pos + sh, half * 1.38 + 0.6, CURB_SHADOW)
+		var nr: float = half * (1.28 if n.is_tappable() else 1.02)
+		ci.draw_circle(n.pos + sh, nr + 0.6, CURB_SHADOW)
 
 	# 2. Raised sidewalks / curbs
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
 		var pts := _with_visual_bleed(r, _road_polyline(r, prog), prog)
-		_draw_road_ribbon(ci, pts, curb_w, CURB, r.a != null, r.b != null)
+		var is_narrow: bool = bool(r.get("narrow", false))
+		var r_box: float = box * 0.56 if is_narrow else box
+		var r_curb: float = (r_box + 1.7) if is_narrow else curb_w
+		_draw_road_ribbon(ci, pts, r_curb, CURB, r.a != null, r.b != null)
 	for n in world.intersections:
 		var col := Color("e6c8a8") if n.historic else CURB
-		ci.draw_circle(n.pos, half * 1.38 + 0.5, col)
+		var nr: float = half * (1.28 if n.is_tappable() else 1.02)
+		ci.draw_circle(n.pos, nr + 0.5, col)
 
 	# 3. Asphalt surface + Express Lane / Loading Bay cues
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
 		var pts := _with_visual_bleed(r, _road_polyline(r, prog), prog)
-		_draw_road_ribbon(ci, pts, box, ASPHALT, r.a != null, r.b != null)
+		var is_narrow: bool = bool(r.get("narrow", false))
+		var r_box: float = box * 0.56 if is_narrow else box
+		_draw_road_ribbon(ci, pts, r_box, ASPHALT, r.a != null, r.b != null)
 		if r.lane_ab.speed_mult > 1.0:
-			_draw_express_accents(ci, r, box, prog, clock)
-		if r.lane_ab.loading_bay:
+			_draw_express_accents(ci, r, r_box, prog, clock)
+		if not is_narrow and r.lane_ab.loading_bay:
 			_draw_loading_bays(ci, world, r)
 	for n in world.intersections:
 		var ncol := Color("6e5d52") if n.historic else ASPHALT
-		ci.draw_circle(n.pos, half * 1.24, ncol)
+		var nr: float = half * (1.24 if n.is_tappable() else 0.92)
+		ci.draw_circle(n.pos, nr, ncol)
 		if n.historic:
-			ci.draw_arc(n.pos, half * 1.24, 0.0, TAU, 28, Color("d49b6a"), 0.42)
+			ci.draw_arc(n.pos, nr, 0.0, TAU, 28, Color("d49b6a"), 0.42)
 
-	# 4. Lane markings, one-way arrows, edge badges along straight or curved paths
+	# 4. Lane markings, one-way arrows, edge badges (stopped cleanly behind crosswalks!)
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
+		var is_narrow: bool = bool(r.get("narrow", false))
+		var pad_a: float = (half + 3.0) if (r.a != null and r.a.is_tappable()) else ((half + 1.1) if r.a != null else 0.0)
+		var pad_b: float = (half + 3.0) if (r.b != null and r.b.is_tappable()) else ((half + 1.1) if r.b != null else 0.0)
 		if r.has("center_path"):
 			var cp = r.center_path
-			var s_from: float = (half + 1.2) if r.a != null else 0.0
-			var s_to: float = cp.length * prog - ((half + 1.2) if (r.b != null and prog >= 0.99) else 0.0)
+			var s_from: float = pad_a
+			var s_to: float = cp.length * prog - (pad_b if (r.b != null and prog >= 0.99) else 0.0)
 			if s_to > s_from + 0.5:
-				if r.lane_ba.one_way_closed:
+				if is_narrow:
+					_draw_narrow_arrows_path(ci, cp, s_from, s_to, clock)
+				elif r.lane_ba.one_way_closed:
 					_draw_one_way_arrows_path(ci, cp, s_from, s_to, clock)
 				else:
 					var dist := s_from
@@ -270,8 +293,8 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 		else:
 			var d: Vector2 = r.dir
 			var p_b: Vector2 = r.p_a.lerp(r.p_b, prog)
-			var from: Vector2 = r.p_a + d * (half + 1.2) if r.a != null else r.p_a
-			var to: Vector2 = p_b - d * (half + 1.2) if r.b != null else p_b
+			var from: Vector2 = r.p_a + d * pad_a if r.a != null else r.p_a
+			var to: Vector2 = p_b - d * pad_b if r.b != null else p_b
 			var total := from.distance_to(to)
 			if r.lane_ba.one_way_closed:
 				_draw_one_way_arrows(ci, from, to, d, clock)
@@ -303,17 +326,21 @@ func draw_roads(ci: CanvasItem, world, clock: float) -> void:
 					ci.draw_line(pose.pos - inward * 1.1 - side, pose.pos + inward * 0.9, Color("ffaa33", pulse), 0.52)
 					ci.draw_line(pose.pos - inward * 1.1 + side, pose.pos + inward * 0.9, Color("ffaa33", pulse), 0.52)
 
-	# 5. Zebra crosswalks cleanly behind intersection stop bars
+	# 5. Zebra crosswalks on tappable intersections only (3 stripes on narrow, 5 on full two-way)
 	for n in world.intersections:
-		if n.arms.size() < 3:
+		if not n.is_tappable() or n.arms.size() < 3:
 			continue
 		for arm in n.arms:
+			if arm.one_way == 1:
+				continue # skip outbound-only narrow exits
 			var along: Vector2 = arm.dir
 			var across: Vector2 = Geo.right_of(along)
 			var base: Vector2 = n.pos + along * (n.half + 1.85)
-			for k in range(-2, 3):
+			var lo := -1 if arm.one_way != 0 else -2
+			var hi := 2 if arm.one_way != 0 else 3
+			for k in range(lo, hi):
 				var p: Vector2 = base + across * (k * 1.1)
-				ci.draw_line(p - along * 0.42, p + along * 0.42, Color(1, 1, 1, 0.58), 0.42)
+				ci.draw_line(p - along * 0.44, p + along * 0.44, Color(1, 1, 1, 0.62), 0.42)
 
 	# 6. Green Wave & Crossed Wires link conduits
 	for gw in world.green_wave_links:
@@ -360,6 +387,20 @@ func _draw_one_way_arrows(ci: CanvasItem, from: Vector2, to: Vector2, d: Vector2
 		ci.draw_line(c - d * 0.9 - side * 1.2, c + d * 0.7, col, 0.36)
 		ci.draw_line(c - d * 0.9 + side * 1.2, c + d * 0.7, col, 0.36)
 		dist += 5.5
+
+
+func _draw_narrow_arrows_path(ci: CanvasItem, cp, s_from: float, s_to: float, clock: float) -> void:
+	var shift := fmod(clock * 4.6, 5.2)
+	var dist := s_from + shift
+	var col := Color(1.0, 0.90, 0.52, 0.78)
+	while dist < s_to - 1.0:
+		var pose: Dictionary = cp.pose(dist)
+		var d: Vector2 = pose.heading
+		var side := Geo.right_of(d)
+		var c: Vector2 = pose.pos
+		ci.draw_line(c - d * 0.75 - side * 0.85, c + d * 0.6, col, 0.34)
+		ci.draw_line(c - d * 0.75 + side * 0.85, c + d * 0.6, col, 0.34)
+		dist += 5.2
 
 
 func _draw_one_way_arrows_path(ci: CanvasItem, cp, s_from: float, s_to: float, clock: float) -> void:

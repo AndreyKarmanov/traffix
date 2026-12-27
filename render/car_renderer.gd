@@ -20,7 +20,7 @@ const CAR_COLORS := [
 ]
 const INK := Color("2b2f38")
 const PARK_DURATION := 0.60
-const PULL_OUT_DURATION := 0.68
+const PULL_OUT_DIST := 5.4
 
 var _vis_squash: Dictionary = {} # car.id -> smoothed sx
 var _parking_cars: Array = [] # active driveway turn-in animations
@@ -145,17 +145,25 @@ func _draw_one(ci: CanvasItem, car, world, clock: float, offset: Vector2, ppu: f
 	var extra_scale := 1.0
 	var body_alpha := 1.0
 
-	# Clear driveway pull-out curve when departing from a house
-	if car.origin_house != null and car.spawn_age < PULL_OUT_DURATION and car.place == Car.Place.LANE:
-		var t := clampf(car.spawn_age / PULL_OUT_DURATION, 0.0, 1.0)
-		var ease_k := 1.0 - pow(1.0 - t, 3.0)
-		pos += rgt * world.tuning.house_offset() * 0.85 * (1.0 - ease_k)
-		h = h.rotated(-PI * 0.48 * pow(1.0 - t, 1.4))
-		rgt = Geo.right_of(h)
-		if t < 0.22:
-			var ft := clampf(t / 0.22, 0.0, 1.0)
-			extra_scale = lerpf(0.84, 1.0, ft)
-			body_alpha = lerpf(0.55, 1.0, ft)
+	# Distance-driven quadratic Bezier driveway pull-out (never slides sideways while stopped)
+	if car.origin_house != null and car.place == Car.Place.LANE and car.lane == car.origin_house.lane:
+		var travel: float = car.s - car.origin_house.lane_s
+		if travel >= 0.0 and travel < PULL_OUT_DIST:
+			var u := clampf(travel / PULL_OUT_DIST, 0.0, 1.0)
+			var start_pose: Dictionary = car.lane.pose_at(car.origin_house.lane_s)
+			var join_pose: Dictionary = car.lane.pose_at(minf(car.lane.length, car.origin_house.lane_s + PULL_OUT_DIST))
+			var p0: Vector2 = start_pose.pos + Geo.right_of(start_pose.heading) * (world.tuning.house_offset() * 0.85)
+			var cp: Vector2 = start_pose.pos + start_pose.heading * 1.4
+			var p2: Vector2 = join_pose.pos - join_pose.heading * (car.length * 0.5)
+			pos = p0.lerp(cp, u).lerp(cp.lerp(p2, u), u)
+			var tang := (cp - p0).lerp(p2 - cp, u)
+			if tang.length_squared() > 0.0001:
+				h = tang.normalized()
+			rgt = Geo.right_of(h)
+			if u < 0.18:
+				var ft := clampf(u / 0.18, 0.0, 1.0)
+				extra_scale = lerpf(0.84, 1.0, ft)
+				body_alpha = lerpf(0.58, 1.0, ft)
 	# Subtle pre-arrival lean into the left turn just before reaching a house
 	elif not car.delivery and car.dest_house != null and car.is_on_last_lane() and car.place == Car.Place.LANE:
 		var dist: float = car.dest_house.home_s - car.s

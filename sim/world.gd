@@ -33,6 +33,7 @@ var intersections: Array = []
 var lanes: Array = []
 var roads: Array = []
 var houses: Array = []
+var park_islands: Array = [] # [{pos: Vector2, r: float}] decorative islands inside split couplets
 
 var time := 0.0
 var lives := 0
@@ -75,6 +76,7 @@ var _ambulances: Array = [] # ambulances still on their way
 var _requests: Dictionary = {} # spawn point key -> Array of pending Cars
 var _accumulator := 0.0
 var _route_cache: Dictionary = {} # lane id -> {dist, prev}
+var _just_exited_box: Dictionary = {} # car ids that already stepped in _update_box this tick
 
 
 func _init(p_tuning = null, seed_value: int = 1, map = null) -> void:
@@ -89,6 +91,7 @@ func _init(p_tuning = null, seed_value: int = 1, map = null) -> void:
 	lanes = net.lanes
 	roads = net.roads
 	houses = net.houses
+	park_islands = net.get("park_islands", [])
 	_entries = lanes.filter(func(l): return l.is_entry())
 	_exits = lanes.filter(func(l): return l.is_exit())
 	_hazard_timer = tuning.hazard_start
@@ -167,15 +170,37 @@ func interp_alpha() -> float:
 
 
 func _compute_car_pose(car) -> Dictionary:
-	var pose: Dictionary
+	var front: Dictionary
+	var rear_pos: Vector2
 	if car.place == Car.Place.BOX and car.movement != null:
-		pose = car.movement.pose(car.s)
+		front = car.movement.pose(car.s)
+		if car.s >= car.length:
+			rear_pos = car.movement.pose(car.s - car.length).pos
+		elif car.lane != null:
+			rear_pos = car.lane.point_at(maxf(0.0, car.lane.length - (car.length - car.s)))
+		else:
+			rear_pos = front.pos - front.heading * car.length
 	elif car.lane != null:
-		pose = car.lane.pose_at(car.s)
+		front = car.lane.pose_at(car.s)
+		if car.s >= car.length:
+			rear_pos = car.lane.point_at(car.s - car.length)
+		elif car.route_idx > 0 and car.lane.from_node != null:
+			var prev_lane = car.route[car.route_idx - 1]
+			var prev_mov = car.lane.from_node.movement(prev_lane.to_arm, car.lane.from_arm) if (prev_lane.to_arm >= 0 and car.lane.from_arm >= 0) else null
+			var back_dist: float = car.length - car.s
+			if prev_mov != null and back_dist <= prev_mov.length:
+				rear_pos = prev_mov.pose(prev_mov.length - back_dist).pos
+			elif prev_mov != null:
+				rear_pos = prev_lane.point_at(maxf(0.0, prev_lane.length - (back_dist - prev_mov.length)))
+			else:
+				rear_pos = front.pos - front.heading * car.length
+		else:
+			rear_pos = front.pos - front.heading * car.length
 	else:
 		return {"pos": Vector2.ZERO, "heading": Vector2.RIGHT}
-	pose.pos = pose.pos - pose.heading * car.length / 2.0
-	return pose
+	var diff: Vector2 = front.pos - rear_pos
+	var heading: Vector2 = diff.normalized() if diff.length_squared() > 0.0001 else front.heading
+	return {"pos": (front.pos + rear_pos) * 0.5, "heading": heading}
 
 
 func _snapshot_all_prev() -> void:
@@ -221,6 +246,7 @@ func tick(dt: float) -> void:
 		if not was_green and n.light.state == 0:
 			n.green_phase_clears = 0
 			n.green_phase_had_queue = _node_max_queue(n) >= 3
+	_just_exited_box.clear()
 	for n in intersections:
 		_update_box(n, dt)
 	for lane in lanes:
@@ -399,6 +425,71 @@ func route_between(from_lane, to_lane) -> Array:
 	return route
 
 
+## Probabilistic route picker with mild spawn-time congestion awareness so cars
+## naturally explore alternate loops & side-streets when multiple paths exist.
+func choose_route(from_lane, to_lane, allow_scenic: bool = true) -> Array:
+	if from_lane == to_lane:
+		return [from_lane]
+	var is_scenic: bool = allow_scenic and rng.randf() < 0.38
+	var dist := {from_lane.id: 0.0}
+	var prev := {}
+	var open: Array = [from_lane]
+	var done := {}
+	while not open.is_empty():
+		var best = open[0]
+		for l in open:
+			if dist[l.id] < dist[best.id]:
+				best = l
+		open.erase(best)
+		if best == to_lane:
+			break
+		done[best.id] = true
+		if best.is_exit():
+			continue
+		var node = best.to_node
+		for arm in node.arms:
+			if arm.index == best.to_arm:
+				continue
+			var nxt = arm.out_lane
+			if nxt == null or nxt.one_way_closed:
+				continue
+			var base_cost: float = node.box_length(best.to_arm, arm.index) + nxt.length
+			if turn_bias and node.arms.size() >= 3:
+				var h0: Vector2 = -node.arms[best.to_arm].dir
+				var h1: Vector2 = node.arms[arm.index].dir
+				if h1.dot(h0) > 0.6:
+					base_cost += 16.0
+			# Spawn-time congestion penalty pushes cars onto quieter alternate loops
+			var queue_pen: float = float(nxt.cars.size()) * 7.5
+			if not nxt.cars.is_empty() and nxt.cars[0].wait_time > 1.8:
+				queue_pen += 10.0
+			var factor := 1.0
+			if allow_scenic:
+				var is_narrow: bool = nxt.opposite != null and nxt.opposite.one_way_closed
+				if is_scenic:
+					factor = rng.randf_range(0.50, 1.75) * (0.80 if is_narrow else 1.0)
+				else:
+					factor = rng.randf_range(0.92, 1.12)
+			var cost: float = dist[best.id] + base_cost * factor + queue_pen
+			if not dist.has(nxt.id) or cost < dist[nxt.id] - 0.0001:
+				dist[nxt.id] = cost
+				prev[nxt.id] = best
+				if not done.has(nxt.id) and not open.has(nxt):
+					open.append(nxt)
+	if not dist.has(to_lane.id):
+		return route_between(from_lane, to_lane)
+	var route: Array = [to_lane]
+	var cur = to_lane
+	var guard := 0
+	while cur != from_lane and guard < 64:
+		guard += 1
+		if not prev.has(cur.id):
+			return route_between(from_lane, to_lane)
+		cur = prev[cur.id]
+		route.push_front(cur)
+	return route if cur == from_lane else route_between(from_lane, to_lane)
+
+
 func _pick(arr: Array):
 	return arr[rng.randi() % arr.size()]
 
@@ -477,7 +568,7 @@ func _make_trip(ph: int) -> Array:
 			var cars: Array = []
 			for k in n:
 				h.at_home -= 1
-				var c = new_car(route_between(h.lane, far_exit), h, null)
+				var c = new_car(choose_route(h.lane, far_exit), h, null)
 				c.burst = n > 1
 				cars.append(c)
 			return cars
@@ -495,7 +586,7 @@ func _make_trip(ph: int) -> Array:
 			var cars: Array = []
 			for k in n:
 				h.away -= 1
-				var c = new_car(route_between(entry, h.home_lane), null, h)
+				var c = new_car(choose_route(entry, h.home_lane), null, h)
 				c.burst = n > 1
 				cars.append(c)
 			return cars
@@ -505,7 +596,7 @@ func _make_trip(ph: int) -> Array:
 	var freight_entries: Array = origins.filter(func(l): return l.freight_corridor)
 	var entry = _pick(freight_entries) if not freight_entries.is_empty() and rng.randf() < 0.45 else _pick(origins)
 	var info2: Dictionary = _routes_from(entry)
-	var c = new_car(route_between(entry, _pick_far(_reachable_exits(entry), func(l): return info2.dist[l.id])))
+	var c = new_car(choose_route(entry, _pick_far(_reachable_exits(entry), func(l): return info2.dist[l.id])))
 	if entry.freight_corridor and rng.randf() < 0.65:
 		_apply_type(c, {"id": "slow", "speed": 0.62, "length": 1.65})
 	return [c]
@@ -518,7 +609,7 @@ func _make_delivery_trip(kind: Dictionary):
 		return null
 	var entry = _pick(origins)
 	var h = _pick_house_weighted(_reachable_houses(entry, -1.0))
-	var car = new_car(route_between(entry, h.home_lane), null, h)
+	var car = new_car(choose_route(entry, h.home_lane), null, h)
 	car.delivery = true
 	_apply_type(car, kind)
 	return car
@@ -554,6 +645,13 @@ func _update_lane(lane, dt: float) -> void:
 	var bonus: float = lane.to_node.patience if lane.to_node != null else 0.0
 	var lim: float = wait_limit(bonus)
 	for car in lane.cars:
+		if _just_exited_box.has(car.id):
+			# Already stepped inside _update_box this tick; never double-step at exit crosswalk!
+			kept.append(car)
+			leader_s = car.s
+			leader_gap = car.gap_behind
+			leader_pace = car.pace
+			continue
 		car.spawn_age += dt
 		car.prev_pace = car.pace
 		if car.crashed:
@@ -673,14 +771,14 @@ func _plan_next_leg(car) -> bool:
 	var options: Array = _reachable_houses(lane, car.s + 1.0).filter(func(h): return h != car.dest_house)
 	if not options.is_empty() and rng.randf() < tuning.truck_continue_chance:
 		var h = _pick(options)
-		car.route.append_array(route_between(lane, h.home_lane).slice(1))
+		car.route.append_array(choose_route(lane, h.home_lane).slice(1))
 		car.dest_house = h
 		return true
 	var info: Dictionary = _routes_from(lane)
 	var exits: Array = _exits.filter(func(l): return info.dist.has(l.id))
 	if exits.is_empty():
 		return false
-	car.route.append_array(route_between(lane, _pick(exits)).slice(1))
+	car.route.append_array(choose_route(lane, _pick(exits)).slice(1))
 	car.dest_house = null
 	return true
 
@@ -794,6 +892,7 @@ func _update_box(node, dt: float) -> void:
 				car.s = minf(target - len, nxt.tail_room())
 				car.stopped = false
 				car.wait_time = 0.0
+				_just_exited_box[car.id] = true
 				nxt.cars.append(car) # box cars are always behind existing ones
 				continue
 			target = len
@@ -926,7 +1025,7 @@ func can_apply(effect: String, target: int) -> bool:
 	if effect == "fast_road":
 		return target >= 0 and target < roads.size() and roads[target].lane_ab.speed_mult == 1.0
 	if effect == "loading_bay":
-		return target >= 0 and target < roads.size() and not roads[target].lane_ab.loading_bay
+		return target >= 0 and target < roads.size() and not roads[target].get("narrow", false) and not roads[target].lane_ab.loading_bay
 	if effect == "green_wave":
 		if target < 0 or target >= roads.size():
 			return false
@@ -940,7 +1039,7 @@ func can_apply(effect: String, target: int) -> bool:
 		if target < 0 or target >= roads.size():
 			return false
 		var r = roads[target]
-		if r.a == null or r.b == null:
+		if r.a == null or r.b == null or r.get("narrow", false):
 			return false
 		if r.lane_ab.one_way_closed or r.lane_ba.one_way_closed:
 			return false
@@ -1163,8 +1262,9 @@ func _spawn_convoy() -> void:
 	var key := "e%d" % entry.id
 	if not _requests.has(key):
 		_requests[key] = []
+	var shared_route: Array = choose_route(entry, dest)
 	for k in 4:
-		var c = new_car(route_between(entry, dest))
+		var c = new_car(shared_route.duplicate())
 		c.convoy_id = cid
 		c.burst = true
 		c.type_id = "convoy"
@@ -1183,7 +1283,7 @@ func _trigger_house_surge(h) -> void:
 	var count := mini(3, h.at_home)
 	for k in count:
 		h.at_home -= 1
-		var c = new_car(route_between(h.lane, _pick_far(dests, func(l): return info.dist[l.id])), h, null)
+		var c = new_car(choose_route(h.lane, _pick_far(dests, func(l): return info.dist[l.id])), h, null)
 		c.burst = true
 		_requests[key].append(c)
 	events.append({"type": "surge_burst", "at": house_center(h), "count": count})
@@ -1321,6 +1421,8 @@ func house_spot(p: Vector2) -> Dictionary:
 	var best_d := 16.0
 	var offset: float = tuning.house_offset()
 	for r in roads:
+		if r.get("narrow", false):
+			continue
 		for lane in [r.lane_ab, r.lane_ba]:
 			var vis := _lane_visible_range(r, lane)
 			var s0: float = lane.closest_s(p).s
@@ -1351,7 +1453,10 @@ func scatter_houses(count: int) -> void:
 
 ## A new house at a random free spot beside a road. False if the map is full.
 func _add_random_house() -> bool:
-	var r: Dictionary = roads[rng.randi() % roads.size()]
+	var pool: Array = roads.filter(func(r): return not r.get("narrow", false))
+	if pool.is_empty():
+		return false
+	var r: Dictionary = pool[rng.randi() % pool.size()]
 	var lane = r.lane_ab if rng.randf() < 0.5 else r.lane_ba
 	var vis := _lane_visible_range(r, lane)
 	if vis.y - vis.x < 2.0:
@@ -1367,8 +1472,11 @@ func _add_random_house() -> bool:
 
 
 func can_build_random_house() -> bool:
+	var pool: Array = roads.filter(func(r): return not r.get("narrow", false))
+	if pool.is_empty():
+		return false
 	for i in 60:
-		var r: Dictionary = roads[rng.randi() % roads.size()]
+		var r: Dictionary = pool[rng.randi() % pool.size()]
 		var lane = r.lane_ab if i % 2 == 0 else r.lane_ba
 		var vis := _lane_visible_range(r, lane)
 		if vis.y - vis.x < 2.0:
@@ -1509,7 +1617,7 @@ func _spawn_ambulance() -> void:
 	var entry = _pick(origins)
 	var info: Dictionary = _routes_from(entry)
 	var dest = _pick_far(_reachable_exits(entry), func(l): return info.dist[l.id])
-	var car = new_car(route_between(entry, dest))
+	var car = new_car(choose_route(entry, dest, false))
 	car.urgent = true
 	car.type_id = "ambulance"
 	car.speed = tuning.car_speed * 1.3
@@ -1533,6 +1641,23 @@ func road_candidates() -> Array:
 		for j in range(i + 1, intersections.size()):
 			if _link_fits(intersections[i], intersections[j]):
 				out.append({"kind": "link", "a": i, "b": j, "mid": (intersections[i].pos + intersections[j].pos) / 2.0})
+	# Curved narrow one-way flank loop candidates between tappable junctions
+	for i in intersections.size():
+		var na = intersections[i]
+		if not na.is_tappable() or na.arms.size() >= 4:
+			continue
+		for j in intersections.size():
+			if i == j:
+				continue
+			var nb = intersections[j]
+			if not nb.is_tappable() or nb.arms.size() >= 4:
+				continue
+			for bow in [15.0, -15.0, 20.0, -20.0]:
+				if _loop_fits(na, nb, bow):
+					var binfo := MapBuilder.make_bow_path(na.pos, nb.pos, bow, 16)
+					var mid: Vector2 = binfo.path.pose(binfo.path.length * 0.5).pos
+					out.append({"kind": "loop", "a": i, "b": j, "bow": bow, "mid": mid, "pts": binfo.path.points})
+					break
 	var area := _road_area()
 	for n in intersections:
 		if n.arms.size() >= 4:
@@ -1543,7 +1668,7 @@ func road_candidates() -> Array:
 			var end: Vector2 = n.pos + d * tuning.stub_length
 			if area.has_point(end) and _stub_fits(n, d, end):
 				out.append({"kind": "stub", "a": n.id, "angle": angle, "mid": n.pos + d * tuning.stub_length * 0.7})
-	var links: Array = out.filter(func(c): return c.kind == "link")
+	var links: Array = out.filter(func(c): return c.kind == "link" or c.kind == "loop")
 	return links if not links.is_empty() else out
 
 
@@ -1554,11 +1679,120 @@ func _road_area() -> Rect2:
 	return area.grow(tuning.stub_length * 0.6)
 
 
-func _arms_clear(a, d: Vector2) -> bool:
+func _arms_clear(a, d: Vector2, min_deg: float = 65.0) -> bool:
 	for arm in a.arms:
-		if absf(arm.dir.angle_to(d)) < deg_to_rad(65.0):
+		if absf(arm.dir.angle_to(d)) < deg_to_rad(min_deg):
 			return false
 	return a.arms.size() < 4
+
+
+func _loop_fits(a, b, bow: float, max_abs_x: float = 44.0) -> bool:
+	var dist: float = a.pos.distance_to(b.pos)
+	if dist < 20.0 or dist > tuning.road_max_length * 1.25:
+		return false
+	var binfo := MapBuilder.make_bow_path(a.pos, b.pos, bow, 18)
+	if not _arms_clear(a, binfo.d_a, 30.0) or not _arms_clear(b, binfo.d_b, 30.0):
+		return false
+	var pts: PackedVector2Array = binfo.path.points
+	for pt in pts:
+		if absf(pt.x) > max_abs_x:
+			return false
+	# Sample interior arc (skip endpoints inside nodes a & b)
+	var inner := PackedVector2Array()
+	for k in range(3, pts.size() - 3):
+		inner.append(pts[k])
+	if inner.size() < 2:
+		return false
+	for r in roads:
+		if r.a == a and r.b == b and r.get("narrow", false):
+			# Don't duplicate identical narrow curve on the same side
+			if r.has("center_path"):
+				var mid_r: Vector2 = r.center_path.pose(r.center_path.length * 0.5).pos
+				var mid_n: Vector2 = binfo.path.pose(binfo.path.length * 0.5).pos
+				if mid_r.distance_to(mid_n) < 10.0:
+					return false
+		if r.a == a or r.a == b or r.b == a or r.b == b:
+			var r_mid_pts := PackedVector2Array()
+			var rpts: PackedVector2Array = r.get("center_pts", PackedVector2Array([r.p_a, r.p_b]))
+			if rpts.size() >= 8:
+				for k in range(4, rpts.size() - 4):
+					r_mid_pts.append(rpts[k])
+			elif rpts.size() >= 4:
+				for k in range(2, rpts.size() - 2):
+					r_mid_pts.append(rpts[k])
+			elif rpts.size() == 2:
+				var p0 := rpts[0].lerp(rpts[1], 0.25)
+				var p1 := rpts[0].lerp(rpts[1], 0.75)
+				r_mid_pts = PackedVector2Array([p0, p1])
+			if r_mid_pts.size() >= 2 and _polyline_gap(inner, r_mid_pts) < tuning.box_size * 0.78:
+				return false
+			continue
+		var other_pts: PackedVector2Array = r.get("center_pts", PackedVector2Array([r.p_a, r.p_b]))
+		if _polyline_gap(inner, other_pts) < tuning.box_size * 0.95:
+			return false
+	for n in intersections:
+		if n != a and n != b and _dist_to_polyline(n.pos, inner) < tuning.box_size * 1.4:
+			return false
+	for h in houses:
+		if _dist_to_polyline(house_center(h), inner) < 5.0:
+			return false
+	return true
+
+
+func build_curved_one_way_loop(a_id: int, b_id: int, bow: float, max_abs_x: float = 44.0) -> bool:
+	if a_id == b_id or a_id < 0 or b_id < 0 or a_id >= intersections.size() or b_id >= intersections.size():
+		return false
+	var a = intersections[a_id]
+	var b = intersections[b_id]
+	if not _loop_fits(a, b, bow, max_abs_x):
+		return false
+	var binfo := MapBuilder.make_bow_path(a.pos, b.pos, bow, 24)
+	var arm_a = _add_arm(a, binfo.d_a, 1) # narrow outbound-only
+	var arm_b = _add_arm(b, binfo.d_b, -1) # narrow inbound-only
+	var ab = load("res://sim/lane.gd").new()
+	ab.id = lanes.size()
+	lanes.append(ab)
+	var ba = load("res://sim/lane.gd").new()
+	ba.id = lanes.size()
+	lanes.append(ba)
+	MapBuilder.build_narrow_lane(ab, ba, binfo.path, arm_a, arm_b, a.half, b.half)
+	ab.from_node = a
+	ab.from_arm = arm_a.index
+	ab.to_node = b
+	ab.to_arm = arm_b.index
+	ba.from_node = b
+	ba.from_arm = arm_b.index
+	ba.to_node = a
+	ba.to_arm = arm_a.index
+	ab.opposite = ba
+	ba.opposite = ab
+	arm_a.out_lane = ab
+	arm_a.in_lane = ba
+	arm_b.out_lane = ba
+	arm_b.in_lane = ab
+	var cp = binfo.path
+	roads.append({
+		"index": roads.size(),
+		"a": a,
+		"b": b,
+		"p_a": a.pos,
+		"p_b": b.pos,
+		"dir": binfo.d_a,
+		"end_dir": -binfo.d_b,
+		"expand_pos": b.pos,
+		"expand_s": float(cp.length),
+		"offscreen_tail": 0.0,
+		"is_curved": true,
+		"narrow": true,
+		"center_path": cp,
+		"center_pts": cp.points,
+		"lane_ab": ab,
+		"lane_ba": ba,
+	})
+	_route_cache.clear()
+	stats.roads_built += 1
+	events.append({"type": "road_built", "a": a_id, "b": b_id, "loop": true})
+	return true
 
 
 ## Whether a straight road p0..p1 stays clear of other roads, junctions and houses.
@@ -1605,14 +1839,17 @@ static func _segment_gap(a: Vector2, b: Vector2, c: Vector2, d: Vector2) -> floa
 
 
 func build_candidate(c: Dictionary) -> bool:
-	if c.get("kind", "") == "stub":
+	var kind: String = str(c.get("kind", ""))
+	if kind == "stub":
 		return build_stub(int(c.a), float(c.angle))
+	if kind == "loop":
+		return build_curved_one_way_loop(int(c.a), int(c.b), float(c.bow))
 	return build_road(int(c.a), int(c.get("b", -1)))
 
 
 ## Insert an arm into `node` for direction `d`, keeping every lane and car's arm index valid.
-func _add_arm(node, d: Vector2):
-	var r: Dictionary = node.insert_arm(d, tuning.box_size, tuning.clearance_time)
+func _add_arm(node, d: Vector2, p_one_way: int = 0):
+	var r: Dictionary = node.insert_arm(d, tuning.box_size, tuning.clearance_time, p_one_way)
 	var mapping: Dictionary = r.map
 	for lane in lanes:
 		if lane.to_node == node:
@@ -1699,6 +1936,7 @@ func _register_road(a, b, p_a: Vector2, p_b: Vector2, d: Vector2, ab, ba) -> voi
 		"expand_s": float(cp.length),
 		"offscreen_tail": 0.0,
 		"is_curved": false,
+		"narrow": false,
 		"center_path": cp,
 		"center_pts": cp.points,
 		"lane_ab": ab,

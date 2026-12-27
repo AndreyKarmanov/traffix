@@ -187,11 +187,20 @@ func _trigger_wave_complete() -> void:
 	_next_drop = wave_target
 	# Drop an upgrade pickup on the map (persistent until tapped; cap max_pickups)
 	_spawn_pickup(wave >= 3)
-	# Expand only on every 2nd wave (Waves 2, 4, 6 -> up to MAX_NODES = 4)
-	if (cleared_wave + 1) % 2 == 0 and CityExpander.can_expand(world):
+	var next_wave := cleared_wave + 1
+	# Even waves (2, 4, 6): add a vertically-staggered junction (up to 4 tappable)
+	if next_wave % 2 == 0 and CityExpander.can_expand(world):
 		world.spawning_enabled = false
 		var res := CityExpander.expand(world, rng)
 		if res.get("ok", false):
+			state = State.EXPANDING
+			_expand_timer = EXPAND_DURATION
+			return
+	# Odd waves >= 3 (3, 5): weave a curved narrow one-way flank loop (zero zoom-out!)
+	elif next_wave % 2 == 1 and next_wave >= 3 and CityExpander.can_expand_loop(world):
+		world.spawning_enabled = false
+		var lres := CityExpander.expand_loop(world, rng)
+		if lres.get("ok", false):
 			state = State.EXPANDING
 			_expand_timer = EXPAND_DURATION
 			return

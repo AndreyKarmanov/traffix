@@ -20,6 +20,7 @@ var world:
 		world = value
 		_particles.clear()
 		_cars.clear()
+		_bulb_glow.clear()
 		if world != null:
 			_env.populate_scenery(world, world.rng.seed)
 			_compute_bounds(true)
@@ -40,6 +41,7 @@ var _cam := CameraRig.new()
 var _env := EnvironmentRenderer.new()
 var _cars := CarRenderer.new()
 var _particles := Particles.new()
+var _bulb_glow: Dictionary = {} # "node:arm" -> Vector3(red, amber, green) smooth LED glow
 var _font: Font
 var _clock := 0.0
 var _steam_timer := 0.0
@@ -140,6 +142,23 @@ func _process(delta: float) -> void:
 	_particles.update(delta)
 	_cars.update(delta)
 	_clock += delta
+	# Smooth 3-bulb LED crossfades
+	var fade_k := 1.0 - exp(-18.0 * delta)
+	for n in world.intersections:
+		if n.control != 0 or not n.is_tappable():
+			continue
+		var clearing: bool = n.light.state == TrafficLight.State.CLEARING
+		for arm in n.arms:
+			if arm.one_way == 1:
+				continue
+			var key := "%d:%d" % [n.id, arm.index]
+			var is_g: bool = n.light.is_green(arm.index)
+			var is_a: bool = clearing and n.light.phases[n.light.current].has(arm.index)
+			var tgt := Vector3(0.0 if (is_g or is_a) else 1.0, 1.0 if is_a else 0.0, 1.0 if is_g else 0.0)
+			if not _bulb_glow.has(key):
+				_bulb_glow[key] = tgt
+			else:
+				_bulb_glow[key] = (_bulb_glow[key] as Vector3).lerp(tgt, fade_k)
 
 	# Gentle impatience steam puffs from long-waiting cars
 	_steam_timer -= delta
@@ -217,7 +236,7 @@ func _process(delta: float) -> void:
 				_env.animate_new_roads(e.get("new_road_indices", []))
 				_particles.spawn_expand_burst(e.pos)
 				if ui != null:
-					ui.show_toast("Town grew!", MINT)
+					ui.show_toast("New loop!" if bool(e.get("loop", false)) else "Town grew!", MINT)
 				_cam.add_trauma(0.12)
 				if sfx != null:
 					sfx.play_expand()
@@ -348,12 +367,15 @@ func _draw_signal_bars(n) -> void:
 		draw_circle(n.pos, n.half * 0.32, Color(GOLD, 0.35 + 0.25 * pulse))
 
 	for arm in n.arms:
+		if arm.one_way == 1 or arm.in_lane == null or arm.in_lane.one_way_closed:
+			continue
 		var is_green: bool = light.is_green(arm.index)
 		var is_amber: bool = clearing and light.phases[light.current].has(arm.index)
 		var col := MINT if is_green else (GOLD if is_amber else CORAL)
 		var side: Vector2 = Geo.right_of(-arm.dir)
-		var a: Vector2 = arm.in_point + side * (n.lane_width * 0.44)
-		var b: Vector2 = arm.in_point - side * (n.lane_width * 0.44)
+		var bar_half: float = n.lane_width * (0.48 if arm.one_way != 0 else 0.44)
+		var a: Vector2 = arm.in_point + side * bar_half
+		var b: Vector2 = arm.in_point - side * bar_half
 		draw_line(a, b, col, 0.66 if not is_green else 0.5)
 
 		# Slip Lane (right_on_red) crisp tiny turn arrow on the right shoulder
@@ -371,13 +393,50 @@ func _draw_signal_fixtures(n) -> void:
 	var light = n.light
 	var clearing: bool = light.state == TrafficLight.State.CLEARING
 
+	var fixtures: Array = []
 	for arm in n.arms:
+		if arm.one_way == 1 or arm.in_lane == null or arm.in_lane.one_way_closed:
+			continue
 		var is_green: bool = light.is_green(arm.index)
 		var is_amber: bool = clearing and light.phases[light.current].has(arm.index)
+		var key := "%d:%d" % [n.id, arm.index]
+		var glow: Vector3 = _bulb_glow.get(key, Vector3(0.0 if (is_green or is_amber) else 1.0, 1.0 if is_amber else 0.0, 1.0 if is_green else 0.0))
 		var side: Vector2 = Geo.right_of(-arm.dir)
-		# Place on the driver's right-hand shoulder, clear of adjacent arms on 3/4-way junctions
-		var hc: Vector2 = arm.in_point + side * (n.lane_width * 0.5 + 1.45) + arm.dir * 1.95
-		_draw_traffic_light_head(hc, is_green, is_amber)
+		var sh_off: float = n.lane_width * (0.36 if arm.one_way != 0 else 0.5) + 1.38
+		var hc: Vector2 = arm.in_point + side * sh_off + arm.dir * 1.92
+		var mount: Vector2 = arm.in_point + side * (n.lane_width * (0.48 if arm.one_way != 0 else 0.44)) + arm.dir * 0.35
+		fixtures.append({"hc": hc, "mount": mount, "glow": glow, "arm_dir": arm.dir})
+
+	# Pairwise separation pass so tight narrow+two-way corners never stack upright 3-bulb heads
+	var min_x := 2.4
+	var min_y := 4.55
+	for _pass in 4:
+		var moved := false
+		for i in fixtures.size():
+			for j in range(i + 1, fixtures.size()):
+				var a: Dictionary = fixtures[i]
+				var b: Dictionary = fixtures[j]
+				var d: Vector2 = b.hc - a.hc
+				if absf(d.x) < min_x and absf(d.y) < min_y:
+					if d.length_squared() < 0.001:
+						d = Vector2(0.0, 1.0)
+					var ox: float = min_x - absf(d.x)
+					var oy: float = min_y - absf(d.y)
+					var push: Vector2
+					if ox <= oy:
+						push = Vector2((1.0 if d.x >= 0.0 else -1.0) * ox * 0.52, 0.0)
+					else:
+						push = Vector2(0.0, (1.0 if d.y >= 0.0 else -1.0) * oy * 0.52)
+					a.hc = a.hc - push
+					b.hc = b.hc + push
+					moved = true
+		if not moved:
+			break
+
+	for f in fixtures:
+		# Subtle dark curb mounting arm tying the signal head to its stop line shoulder
+		draw_line(f.mount, f.hc, Color(DIAL_BG, 0.55), 0.34)
+		_draw_traffic_light_head(f.hc, f.glow)
 
 	# Siren Preempt tiny blue-white cross badge next to junction
 	if n.siren_override:
@@ -393,8 +452,7 @@ func _draw_pill(c: Vector2, hw: float, cap_y: float, col: Color) -> void:
 	draw_circle(Vector2(c.x, c.y + cap_y), hw, col)
 
 
-func _draw_traffic_light_head(c: Vector2, is_green: bool, is_amber: bool) -> void:
-	var is_red := (not is_green) and (not is_amber)
+func _draw_traffic_light_head(c: Vector2, glow: Vector3) -> void:
 	var hw := 0.84
 	var cap_y := 1.12
 	# Soft drop shadow (crisp pill)
@@ -402,7 +460,7 @@ func _draw_traffic_light_head(c: Vector2, is_green: bool, is_amber: bool) -> voi
 	# Rounded dark housing with crisp cream rim
 	_draw_pill(c, hw + 0.18, cap_y, DIAL_RIM)
 	_draw_pill(c, hw, cap_y, DIAL_BG)
-	# 3 stacked bulbs: Red (top), Amber (mid), Green (bottom)
+	# 3 stacked bulbs: Red (top), Amber (mid), Green (bottom) with smooth LED crossfades
 	var red_pos := c + Vector2(0, -1.06)
 	var amb_pos := c
 	var grn_pos := c + Vector2(0, 1.06)
@@ -414,16 +472,16 @@ func _draw_traffic_light_head(c: Vector2, is_green: bool, is_amber: bool) -> voi
 	var amb_off := Color("524426")
 	var grn_off := Color("234a35")
 
-	if is_red:
-		draw_circle(red_pos, 0.84, Color(red_on, 0.32))
-	elif is_amber:
-		draw_circle(amb_pos, 0.84, Color(amb_on, 0.36))
-	elif is_green:
-		draw_circle(grn_pos, 0.84, Color(grn_on, 0.34))
+	if glow.x > 0.04:
+		draw_circle(red_pos, 0.84, Color(red_on, 0.32 * glow.x))
+	if glow.y > 0.04:
+		draw_circle(amb_pos, 0.84, Color(amb_on, 0.36 * glow.y))
+	if glow.z > 0.04:
+		draw_circle(grn_pos, 0.84, Color(grn_on, 0.34 * glow.z))
 
-	draw_circle(red_pos, 0.45, red_on if is_red else red_off)
-	draw_circle(amb_pos, 0.45, amb_on if is_amber else amb_off)
-	draw_circle(grn_pos, 0.45, grn_on if is_green else grn_off)
+	draw_circle(red_pos, 0.45, red_off.lerp(red_on, glow.x))
+	draw_circle(amb_pos, 0.45, amb_off.lerp(amb_on, glow.y))
+	draw_circle(grn_pos, 0.45, grn_off.lerp(grn_on, glow.z))
 
 
 ## Calm urgency feedback drawn above cars: silent by default until a car waits > 30% of its limit.
@@ -516,8 +574,11 @@ func _draw_build() -> void:
 		var hot: bool = i == build_link_hover
 		var pulse := 0.5 + 0.5 * sin(_clock * 5.0)
 		var col := Color(0.35, 1.0, 0.55, 0.95) if hot else Color(1.0, 0.94, 0.4, 0.42 + 0.3 * pulse)
-		var end: Vector2 = world.intersections[c.b].pos if c.kind == "link" else a + Vector2.from_angle(deg_to_rad(c.angle)) * world.tuning.stub_length
-		draw_line(a, end, Color(col.r, col.g, col.b, col.a * 0.58), world.tuning.box_size * (0.9 if hot else 0.6))
+		if c.kind == "loop" and c.has("pts"):
+			draw_polyline(c.pts, Color(col.r, col.g, col.b, col.a * 0.62), world.tuning.box_size * (0.56 if hot else 0.42), true)
+		else:
+			var end: Vector2 = world.intersections[c.b].pos if c.kind == "link" else a + Vector2.from_angle(deg_to_rad(c.angle)) * world.tuning.stub_length
+			draw_line(a, end, Color(col.r, col.g, col.b, col.a * 0.58), world.tuning.box_size * (0.9 if hot else 0.6))
 		draw_circle(c.mid, 2.9, INK)
 		draw_circle(c.mid, 2.4, col)
 		draw_line(c.mid + Vector2(-1.15, 0), c.mid + Vector2(1.15, 0), INK, 0.55)

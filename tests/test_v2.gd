@@ -144,14 +144,15 @@ func test_curved_lanes_and_organic_expansion() -> void:
 	for seed_val in 10:
 		var m := CityExpander.initial_map(seed_val)
 		var w = World.new(Tuning.load_default(), seed_val, m)
-		a.eq(w.intersections.size(), 1, "starts with 1 intersection")
+		a.eq(CityExpander.tappable_count(w), 1, "starts with 1 tappable intersection")
 		a.eq(w.houses.size(), 5, "starts with 5 houses across wavy roads")
 		a.is_true(w.roads.any(func(r): return r.get("is_curved", false)), "starter seed %d has curved road" % seed_val)
-		# Verify offscreen road tails and multiple houses sharing a road
+		# Verify offscreen road tails on outer stubs and multiple houses sharing a road
 		var houses_by_road := {}
 		for r in w.roads:
-			a.is_true(float(r.get("offscreen_tail", 0.0)) > 0.0, "starter stub has offscreen tail")
-			a.is_true(float(r.get("expand_s", 0.0)) < float(r.center_path.length) - 10.0, "expand_s sits well inside offscreen tail")
+			if r.b == null:
+				a.is_true(float(r.get("offscreen_tail", 0.0)) > 0.0, "starter stub has offscreen tail")
+				a.is_true(float(r.get("expand_s", 0.0)) < float(r.center_path.length) - 10.0, "expand_s sits well inside offscreen tail")
 		for h in w.houses:
 			for r in w.roads:
 				if h.lane == r.lane_ab or h.lane == r.lane_ba:
@@ -176,7 +177,7 @@ func test_curved_lanes_and_organic_expansion() -> void:
 				a.near(lane.closest_s(p_mid).s, lane.length * 0.5, 0.8, "closest_s at midpoint")
 				a.near(lane.closest_s(p_end).s, lane.length, 0.5, "closest_s at end")
 				a.is_true(w._dist_to_segment(p_mid, p_start, p_end) > 0.4, "curved lane visibly bows away from chord")
-		# Expand up to MAX_NODES = 4
+		# Expand up to MAX_TAPPABLE = 4
 		var rng := RandomNumberGenerator.new()
 		rng.seed = seed_val + 100
 		for step in 5:
@@ -184,8 +185,8 @@ func test_curved_lanes_and_organic_expansion() -> void:
 				break
 			var res := CityExpander.expand(w, rng)
 			a.is_true(res.ok, "expand succeeds seed %d step %d" % [seed_val, step])
-		a.is_true(w.intersections.size() <= 4, "capped at 4 intersections")
-		a.is_true(w.intersections.size() >= 3, "town grew organically seed %d" % seed_val)
+		a.is_true(CityExpander.tappable_count(w) <= 4, "capped at 4 tappable intersections")
+		a.is_true(CityExpander.tappable_count(w) >= 3, "town grew organically seed %d" % seed_val)
 		var net_end := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
 		a.eq(MapBuilder.validate(net_end), [], "expanded seed %d validates" % seed_val)
 		for h in w.houses:
@@ -194,6 +195,132 @@ func test_curved_lanes_and_organic_expansion() -> void:
 			var hc: Vector2 = w.house_center(h)
 			for r in w.roads:
 				a.is_true(w._dist_to_road(hc, r) > w.tuning.box_size * 0.5 + 1.0, "house %d clear of road %d" % [h.id, r.index])
+
+
+func test_cubic_box_splines_have_c1_tangent_alignment() -> void:
+	var w = _world({"red_light_limit": 1000.0}, MapBuilder.load_file(TOWN))
+	for n in w.intersections:
+		for fa in n.arms.size():
+			for ta in n.arms.size():
+				if fa == ta:
+					continue
+				var mov = n.movement(fa, ta)
+				var h_start: Vector2 = mov.pose(0.0).heading
+				var h_end: Vector2 = mov.pose(mov.length).heading
+				a.near(h_start.distance_to(-n.arms[fa].dir), 0.0, 0.05, "entry tangent matches arm %d->%d" % [fa, ta])
+				a.near(h_end.distance_to(n.arms[ta].dir), 0.0, 0.05, "exit tangent matches arm %d->%d" % [fa, ta])
+	# Verify continuous two-axle pose across LANE -> BOX -> LANE on a tight left turn
+	var cw = _world({"red_light_limit": 1000.0})
+	var car = _put(cw, 0, S, W, cw.intersections[0].arms[S].in_lane.length - 4.0)
+	car.pace = car.speed
+	var max_step := 0.0
+	for i in 180:
+		cw.tick(World.STEP)
+		if car.done:
+			break
+		if car.has_pose:
+			max_step = maxf(max_step, car.prev_pos.distance_to(car.cur_pos))
+	a.is_true(max_step < car.speed * World.STEP * 1.35, "two-axle pose smooth across lane->box->lane (max=%.3f)" % max_step)
+
+
+func test_narrow_one_way_loop_and_park_split_couplet() -> void:
+	var m := CityExpander.initial_map(1) # Variant 1: Park Split Boulevard
+	var w = World.new(Tuning.load_default(), 1, m)
+	w.spawning_enabled = false
+	var net := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
+	a.eq(MapBuilder.validate(net), [], "Park Split starter validates cleanly")
+	a.eq(CityExpander.tappable_count(w), 1, "only main 4-way has a light; split/merge forks are free-flowing")
+	a.eq(w.park_islands.size(), 1, "includes decorative park island metadata")
+	var narrow_roads: Array = w.roads.filter(func(r): return bool(r.get("narrow", false)))
+	a.eq(narrow_roads.size(), 2, "two narrow one-way arcs wrap the park island")
+	for nr in narrow_roads:
+		a.is_true(nr.lane_ba.one_way_closed, "reverse lane closed on narrow one-way road")
+		a.is_true(not w.can_apply("one_way", nr.index), "cannot apply one_way card to narrow road")
+		a.is_true(not w.can_apply("loading_bay", nr.index), "cannot apply loading_bay to narrow road")
+	# Send one car south through west arc and one car north through east arc simultaneously
+	var north_in = w.roads[0].lane_ba
+	var south_out = w.roads[6].lane_ab
+	var south_in = w.roads[6].lane_ba
+	var north_out = w.roads[0].lane_ab
+	var r_s := w.route_between(north_in, south_out)
+	var r_n := w.route_between(south_in, north_out)
+	a.is_true(r_s.size() >= 3 and r_n.size() >= 3, "valid routes through both park-split arcs")
+	var cs = w.new_car(r_s)
+	cs.s = north_in.length - 1.0
+	north_in.insert_car(cs)
+	var cn = w.new_car(r_n)
+	cn.s = south_in.length - 1.0
+	south_in.insert_car(cn)
+	_run(w, 25.0)
+	a.is_true(cs.done and cn.done, "both cars flowed cleanly around the park-split island")
+
+
+func test_portrait_corridor_and_alternating_loop_expansion() -> void:
+	var r = Run.new(Tuning.load_default(), 3) # Coastal T-Boulevard
+	var growth_waves: Array = []
+	var loop_waves: Array = []
+	for w_idx in 7:
+		var taps_before: int = CityExpander.tappable_count(r.world)
+		var narrow_before: int = r.world.roads.filter(func(rd): return bool(rd.get("narrow", false))).size()
+		r.world.stats.completed = r.wave_target
+		r.advance(0.1)
+		if CityExpander.tappable_count(r.world) > taps_before:
+			growth_waves.append(r.wave)
+		if r.world.roads.filter(func(rd): return bool(rd.get("narrow", false))).size() > narrow_before:
+			loop_waves.append(r.wave)
+		if r.state == Run.State.EXPANDING:
+			r.advance(2.0)
+	a.eq(growth_waves, [2, 4, 6], "new junctions added on even waves 2, 4, 6")
+	a.is_true(not loop_waves.is_empty(), "odd wave added a curved narrow one-way flank loop")
+	a.eq(CityExpander.tappable_count(r.world), 4, "capped at 4 tappable junctions")
+	for n in r.world.intersections:
+		if n.is_tappable():
+			a.is_true(absf(n.pos.x) <= 26.0, "tappable node %d stays inside portrait corridor (x=%.1f)" % [n.id, n.pos.x])
+	var net := {"intersections": r.world.intersections, "lanes": r.world.lanes, "houses": r.world.houses}
+	a.eq(MapBuilder.validate(net), [], "spine + loop expanded network validates")
+
+
+func test_probabilistic_routing_uses_alternate_loops_and_avoids_queues() -> void:
+	var m := {
+		"nodes": [
+			{"id": "A", "pos": [0.0, -18.0]},
+			{"id": "B", "pos": [0.0, 18.0]},
+		],
+		"roads": [
+			{"a": "A", "angle": -90, "length": 24.0}, # 0: entry north
+			{"a": "A", "b": "B"}, # 1: direct main road
+			{"a": "A", "b": "B", "bow": 15.0, "narrow": true}, # 2: west curved narrow loop
+			{"a": "B", "angle": 90, "length": 24.0}, # 3: exit south
+		],
+		"houses": [],
+	}
+	var w = World.new(Tuning.load_default(), 7, m)
+	w.spawning_enabled = false
+	var start_l = w.roads[0].lane_ba
+	var exit_l = w.roads[3].lane_ab
+	var main_l = w.roads[1].lane_ab
+	var loop_l = w.roads[2].lane_ab
+	var main_hits := 0
+	var loop_hits := 0
+	for i in 60:
+		var rt := w.choose_route(start_l, exit_l)
+		if rt.has(main_l):
+			main_hits += 1
+		elif rt.has(loop_l):
+			loop_hits += 1
+	a.is_true(main_hits > 0 and loop_hits > 0, "choose_route uses both main (%d) and loop (%d)" % [main_hits, loop_hits])
+	# Now heavily queue main road and verify cars spill onto the loop
+	for k in 5:
+		var qc = w.new_car([main_l, exit_l])
+		qc.s = main_l.length - float(k) * 4.0
+		qc.wait_time = 3.0
+		main_l.insert_car(qc)
+	var loop_when_busy := 0
+	for i in 30:
+		var rt := w.choose_route(start_l, exit_l)
+		if rt.has(loop_l):
+			loop_when_busy += 1
+	a.is_true(loop_when_busy >= 25, "congested main road pushes traffic onto loop (%d/30)" % loop_when_busy)
 
 
 func test_house_arrival_emits_driveway_turn_telemetry_and_blinker() -> void:
@@ -404,12 +531,14 @@ func test_pickups_spawn_on_wave_and_trigger_draft_on_tap() -> void:
 			if not tgts.is_empty():
 				r.place_target(tgts[0])
 	a.eq(r.state, Run.State.PLAYING)
-	# Wave 2 complete -> wave 3 (odd wave: NO expansion, drops Bargain pickup!)
-	var nodes_before: int = r.world.intersections.size()
+	# Wave 2 complete -> wave 3 (odd wave: weaves loop instead of adding new junction, drops Bargain pickup!)
+	var taps_before: int = CityExpander.tappable_count(r.world)
 	r.world.stats.completed = r.wave_target
 	r.advance(0.1)
+	if r.state == Run.State.EXPANDING:
+		r.advance(2.0)
 	a.eq(r.wave, 3)
-	a.eq(r.world.intersections.size(), nodes_before, "odd wave 3 does not expand")
+	a.eq(CityExpander.tappable_count(r.world), taps_before, "odd wave 3 does not add a tappable junction")
 	a.eq(r.pickups.size(), 1)
 	a.is_true(r.pickups[0].bargain, "wave 3 pickup is a Bargain Draft")
 	a.is_true(r.tap_pickup(r.pickups[0].pos))
@@ -425,15 +554,15 @@ func test_slower_expansion_caps_at_4_nodes() -> void:
 	var r = Run.new(Tuning.load_default(), 15)
 	var growth_waves: Array = []
 	for w in 8:
-		var nodes_before: int = r.world.intersections.size()
+		var taps_before: int = CityExpander.tappable_count(r.world)
 		r.world.stats.completed = r.wave_target
 		r.advance(0.1)
-		if r.world.intersections.size() > nodes_before:
+		if CityExpander.tappable_count(r.world) > taps_before:
 			growth_waves.append(r.wave)
 		if r.state == Run.State.EXPANDING:
 			r.advance(2.0)
 	a.eq(growth_waves, [2, 4, 6], "expands only on waves 2, 4, 6")
-	a.eq(r.world.intersections.size(), 4, "capped at 4 intersections")
+	a.eq(CityExpander.tappable_count(r.world), 4, "capped at 4 tappable intersections")
 
 
 func test_one_way_connectivity_guard() -> void:

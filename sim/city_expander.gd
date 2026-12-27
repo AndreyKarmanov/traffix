@@ -1,9 +1,10 @@
 extends RefCounted
-## Organic wavy curved city expansion for Traffix v2.
-## Starts with 1 varied non-grid junction (Riverbend Boulevard, Hillside Y-Fork,
-## Diagonal Crossroads, or Coastal T-Boulevard) with lengthy wavy roads extending
-## seamlessly past the screen edges and multiple houses per road. Expands up to
-## MAX_NODES = 4 organic intersections.
+## Organic portrait-friendly wavy city expansion for Traffix v2.2.
+## Starts with 1 varied non-grid layout (Riverbend Boulevard, Park Split Boulevard,
+## Hillside Y-Fork, or Coastal T-Boulevard) inside a tight portrait corridor.
+## Even waves add a vertically-staggered junction (up to MAX_TAPPABLE = 4);
+## odd waves (3, 5) weave curved half-width one-way flank loops between existing
+## junctions with zero camera zoom-out!
 
 const Intersection = preload("res://sim/intersection.gd")
 const MapBuilder = preload("res://sim/map_builder.gd")
@@ -12,26 +13,37 @@ const Lane = preload("res://sim/lane.gd")
 const House = preload("res://sim/house.gd")
 const Geo = preload("res://sim/geo.gd")
 
-const MAX_NODES := 4
+const MAX_TAPPABLE := 4
 const STUB_LEN := 38.0
 const OFFSCREEN_TAIL := 42.0
-const EXPAND_X_LIMIT := 48.0
-const EXPAND_Y_LIMIT := 104.0
+const EXPAND_X_LIMIT := 24.0
+const EXPAND_Y_LIMIT := 102.0
+const LOOP_MAX_ABS_X := 44.0
+# Note: quadratic Bezier midpoint peak offset is bow * 0.5 (bow 34..48 peaks 17..24 units wide).
+const LOOP_BOWS := [36.0, -36.0, 44.0, -44.0, 30.0, -30.0, 52.0, -52.0]
 const MIN_ARM_ANGLE := deg_to_rad(65.0)
+
+
+static func tappable_count(world) -> int:
+	var count := 0
+	for n in world.intersections:
+		if n.is_tappable():
+			count += 1
+	return count
 
 
 static func initial_map(seed_value: int = 1) -> Dictionary:
 	var variant := posmod(seed_value, 4)
 	match variant:
-		0: # Riverbend Boulevard: long wavy S-curve N-S avenue + sweeping cross street, 5 houses
+		0: # Riverbend Boulevard: portrait wavy S-curve 4-way avenue, 5 houses
 			return {
 				"name": "Riverbend %d" % seed_value,
 				"nodes": [{"id": "A", "pos": [0.0, 0.0]}],
 				"roads": [
-					{"a": "A", "angle": -90, "length": 42.0, "bend": 14.0, "wave": 5.5, "offscreen_tail": OFFSCREEN_TAIL},
-					{"a": "A", "angle": 0, "length": 38.0, "bend": -18.0, "wave": -3.5, "offscreen_tail": OFFSCREEN_TAIL},
-					{"a": "A", "angle": 90, "length": 42.0, "bend": 14.0, "wave": -5.5, "offscreen_tail": OFFSCREEN_TAIL},
-					{"a": "A", "angle": 180, "length": 38.0, "bend": -18.0, "wave": 3.5, "offscreen_tail": OFFSCREEN_TAIL},
+					{"a": "A", "angle": -90, "length": 42.0, "bend": 12.0, "wave": 5.2, "offscreen_tail": OFFSCREEN_TAIL},
+					{"a": "A", "angle": 0, "length": 36.0, "bend": -16.0, "wave": -3.2, "offscreen_tail": OFFSCREEN_TAIL},
+					{"a": "A", "angle": 90, "length": 42.0, "bend": 12.0, "wave": -5.2, "offscreen_tail": OFFSCREEN_TAIL},
+					{"a": "A", "angle": 180, "length": 36.0, "bend": -16.0, "wave": 3.2, "offscreen_tail": OFFSCREEN_TAIL},
 				],
 				"houses": [
 					{"road": 0, "lane": "ba", "from_a": 13.0, "residents": 20},
@@ -41,14 +53,42 @@ static func initial_map(seed_value: int = 1) -> Dictionary:
 					{"road": 3, "lane": "ba", "from_a": 15.0, "residents": 20},
 				],
 			}
-		1: # Hillside Y-Fork: sweeping 3-way wavy avenues, 5 houses
+		1: # Park Split Boulevard: main 4-way + free-flowing twin narrow one-way arcs around a pond/park!
+			return {
+				"name": "Park Split %d" % seed_value,
+				"nodes": [
+					{"id": "A", "pos": [0.0, -16.0]},
+					{"id": "S1", "pos": [0.0, 10.0]},
+					{"id": "S2", "pos": [0.0, 40.0]},
+				],
+				"roads": [
+					{"a": "A", "angle": -90, "length": 38.0, "bend": -10.0, "wave": 4.2, "offscreen_tail": OFFSCREEN_TAIL}, # 0: N stub
+					{"a": "A", "angle": 0, "length": 34.0, "bend": 14.0, "wave": -2.8, "offscreen_tail": OFFSCREEN_TAIL}, # 1: E stub
+					{"a": "A", "angle": 180, "length": 34.0, "bend": -14.0, "wave": 2.8, "offscreen_tail": OFFSCREEN_TAIL}, # 2: W stub
+					{"a": "A", "b": "S1"}, # 3: connector A <-> S1
+					{"a": "S1", "b": "S2", "bow": 12.5, "narrow": true}, # 4: West southbound one-way arc
+					{"a": "S2", "b": "S1", "bow": 12.5, "narrow": true}, # 5: East northbound one-way arc
+					{"a": "S2", "angle": 90, "length": 38.0, "bend": 10.0, "wave": -4.2, "offscreen_tail": OFFSCREEN_TAIL}, # 6: S stub
+				],
+				"houses": [
+					{"road": 0, "lane": "ba", "from_a": 12.5, "residents": 20},
+					{"road": 0, "lane": "ab", "from_a": 23.0, "residents": 20},
+					{"road": 1, "lane": "ba", "from_a": 14.0, "residents": 20},
+					{"road": 2, "lane": "ba", "from_a": 14.0, "residents": 20},
+					{"road": 6, "lane": "ba", "from_a": 14.0, "residents": 20},
+				],
+				"park_islands": [
+					{"pos": [0.0, 25.0], "r": 3.8},
+				],
+			}
+		2: # Hillside Y-Fork: sweeping 3-way wavy avenues, 5 houses
 			return {
 				"name": "Hillside Fork %d" % seed_value,
 				"nodes": [{"id": "A", "pos": [0.0, 0.0]}],
 				"roads": [
-					{"a": "A", "angle": -92, "length": 42.0, "bend": -20.0, "wave": 5.0, "offscreen_tail": OFFSCREEN_TAIL},
-					{"a": "A", "angle": 28, "length": 42.0, "bend": 20.0, "wave": -5.0, "offscreen_tail": OFFSCREEN_TAIL},
-					{"a": "A", "angle": 150, "length": 42.0, "bend": -18.0, "wave": 4.8, "offscreen_tail": OFFSCREEN_TAIL},
+					{"a": "A", "angle": -92, "length": 42.0, "bend": -16.0, "wave": 4.8, "offscreen_tail": OFFSCREEN_TAIL},
+					{"a": "A", "angle": 28, "length": 40.0, "bend": 18.0, "wave": -4.5, "offscreen_tail": OFFSCREEN_TAIL},
+					{"a": "A", "angle": 150, "length": 40.0, "bend": -18.0, "wave": 4.5, "offscreen_tail": OFFSCREEN_TAIL},
 				],
 				"houses": [
 					{"road": 0, "lane": "ba", "from_a": 12.5, "residents": 20},
@@ -58,32 +98,14 @@ static func initial_map(seed_value: int = 1) -> Dictionary:
 					{"road": 2, "lane": "ba", "from_a": 15.5, "residents": 20},
 				],
 			}
-		2: # Diagonal Crossroads: rotated ~35 deg breaking the vertical/horizontal grid, 5 houses
-			return {
-				"name": "Briar Cross %d" % seed_value,
-				"nodes": [{"id": "A", "pos": [0.0, 0.0]}],
-				"roads": [
-					{"a": "A", "angle": -55, "length": 40.0, "bend": 18.0, "wave": 4.5, "offscreen_tail": OFFSCREEN_TAIL},
-					{"a": "A", "angle": 35, "length": 38.0, "bend": -16.0, "wave": -4.2, "offscreen_tail": OFFSCREEN_TAIL},
-					{"a": "A", "angle": 125, "length": 42.0, "bend": 18.0, "wave": 4.5, "offscreen_tail": OFFSCREEN_TAIL},
-					{"a": "A", "angle": 215, "length": 38.0, "bend": -14.0, "wave": -4.0, "offscreen_tail": OFFSCREEN_TAIL},
-				],
-				"houses": [
-					{"road": 0, "lane": "ba", "from_a": 13.0, "residents": 20},
-					{"road": 1, "lane": "ba", "from_a": 14.5, "residents": 20},
-					{"road": 2, "lane": "ba", "from_a": 12.5, "residents": 20},
-					{"road": 2, "lane": "ab", "from_a": 23.5, "residents": 20},
-					{"road": 3, "lane": "ba", "from_a": 14.0, "residents": 20},
-				],
-			}
-		_: # Coastal T-Boulevard: wavy main boulevard met by a scenic curved side-street, 5 houses
+		_: # Coastal T-Boulevard: tall wavy vertical boulevard + curved side street, 5 houses
 			return {
 				"name": "Coastal Bend %d" % seed_value,
 				"nodes": [{"id": "A", "pos": [0.0, 0.0]}],
 				"roads": [
-					{"a": "A", "angle": -86, "length": 42.0, "bend": 18.0, "wave": 5.6, "offscreen_tail": OFFSCREEN_TAIL},
-					{"a": "A", "angle": 4, "length": 40.0, "bend": -22.0, "wave": 4.0, "offscreen_tail": OFFSCREEN_TAIL},
-					{"a": "A", "angle": 94, "length": 42.0, "bend": -18.0, "wave": -5.6, "offscreen_tail": OFFSCREEN_TAIL},
+					{"a": "A", "angle": -86, "length": 42.0, "bend": 14.0, "wave": 5.2, "offscreen_tail": OFFSCREEN_TAIL},
+					{"a": "A", "angle": 4, "length": 38.0, "bend": -18.0, "wave": 3.8, "offscreen_tail": OFFSCREEN_TAIL},
+					{"a": "A", "angle": 94, "length": 42.0, "bend": -14.0, "wave": -5.2, "offscreen_tail": OFFSCREEN_TAIL},
 				],
 				"houses": [
 					{"road": 0, "lane": "ba", "from_a": 12.5, "residents": 20},
@@ -96,9 +118,13 @@ static func initial_map(seed_value: int = 1) -> Dictionary:
 
 
 static func can_expand(world) -> bool:
-	if world.intersections.size() >= MAX_NODES:
+	if tappable_count(world) >= MAX_TAPPABLE:
 		return false
 	return not _expandable_stubs(world).is_empty()
+
+
+static func can_expand_loop(world) -> bool:
+	return not _find_loop_spec(world).is_empty()
 
 
 static func _expand_point(r: Dictionary) -> Vector2:
@@ -123,12 +149,13 @@ static func _expand_dir(r: Dictionary) -> Vector2:
 
 
 static func _expandable_stubs(world) -> Array:
-	var out: Array = []
+	var strict: Array = []
+	var wide: Array = []
 	for r in world.roads:
-		if r.b != null or r.a == null:
+		if r.b != null or r.a == null or r.get("narrow", false):
 			continue
 		var p: Vector2 = _expand_point(r)
-		if absf(p.x) > EXPAND_X_LIMIT or absf(p.y) > EXPAND_Y_LIMIT:
+		if absf(p.y) > EXPAND_Y_LIMIT or absf(p.x) > 48.0:
 			continue
 		var clear := true
 		for n in world.intersections:
@@ -144,8 +171,10 @@ static func _expandable_stubs(world) -> Array:
 				clear = false
 				break
 		if clear:
-			out.append(r)
-	return out
+			wide.append(r)
+			if absf(p.x) <= EXPAND_X_LIMIT:
+				strict.append(r)
+	return strict if not strict.is_empty() else wide
 
 
 static func _playable_pts(r: Dictionary) -> PackedVector2Array:
@@ -169,21 +198,80 @@ static func _trim_center_path(cp, max_s: float):
 	return Path.from_points(pts)
 
 
-## Extend one outer stub road at its playable `expand_pos` into a brand-new intersection
-## with wavy curved off-screen stubs and multiple visible houses per road.
+static func _find_loop_spec(world) -> Dictionary:
+	var nodes: Array = world.intersections.filter(func(n): return n.is_tappable() and n.arms.size() < 4)
+	if nodes.size() < 2:
+		return {}
+	# Sort top-to-bottom so adjacent spine junctions get paired cleanly
+	nodes.sort_custom(func(x, y): return x.pos.y < y.pos.y)
+	for i in nodes.size():
+		for j in range(i + 1, nodes.size()):
+			var na = nodes[i]
+			var nb = nodes[j]
+			for pair in [[na, nb], [nb, na]]:
+				var a = pair[0]
+				var b = pair[1]
+				for bow in LOOP_BOWS:
+					if world._loop_fits(a, b, bow, LOOP_MAX_ABS_X):
+						return {"a": a.id, "b": b.id, "bow": bow}
+	return {}
+
+
+## Weave a curved half-width one-way flank loop between two existing tappable junctions
+## without zooming the camera out (odd-wave expansion!).
+static func expand_loop(world, rng: RandomNumberGenerator) -> Dictionary:
+	var cands: Array = []
+	var nodes: Array = world.intersections.filter(func(n): return n.is_tappable() and n.arms.size() < 4)
+	if nodes.size() < 2:
+		return {"ok": false}
+	for i in nodes.size():
+		for j in range(i + 1, nodes.size()):
+			var na = nodes[i]
+			var nb = nodes[j]
+			for pair in [[na, nb], [nb, na]]:
+				var a = pair[0]
+				var b = pair[1]
+				for bow in LOOP_BOWS:
+					if world._loop_fits(a, b, bow, LOOP_MAX_ABS_X):
+						cands.append({"a": a.id, "b": b.id, "bow": bow})
+						break
+	if cands.is_empty():
+		return {"ok": false}
+	var pick: Dictionary = cands[rng.randi() % cands.size()]
+	var ok: bool = world.build_curved_one_way_loop(int(pick.a), int(pick.b), float(pick.bow), LOOP_MAX_ABS_X)
+	if not ok:
+		return {"ok": false}
+	var new_r: Dictionary = world.roads.back()
+	var mid: Vector2 = new_r.center_path.pose(new_r.center_path.length * 0.5).pos
+	# Gently densify an existing two-way road inside the same compact footprint
+	world._add_random_house()
+	world.events.append({
+		"type": "city_expanded",
+		"loop": true,
+		"node_id": int(pick.a),
+		"pos": mid,
+		"new_road_indices": [new_r.index],
+	})
+	return {"ok": true, "loop": true, "new_road_indices": [new_r.index]}
+
+
+## Extend one outer stub road inside the portrait spine into a new staggered intersection.
 static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 	var stubs := _expandable_stubs(world)
-	if world.intersections.size() >= MAX_NODES or stubs.is_empty():
+	if tappable_count(world) >= MAX_TAPPABLE or stubs.is_empty():
 		return {"ok": false}
-	# Prefer vertical-ish expansion first so the town grows tall for portrait phones
 	var ordered := stubs.duplicate()
 	for i in range(ordered.size() - 1, 0, -1):
 		var j := rng.randi_range(0, i)
 		var tmp = ordered[i]
 		ordered[i] = ordered[j]
 		ordered[j] = tmp
-	if world.intersections.size() <= 2:
-		ordered.sort_custom(func(x, y): return absf(_expand_dir(x).y) > absf(_expand_dir(y).y))
+	# Strongly prefer vertical-ish stubs so the town stays a tall thumb-friendly S-spine
+	ordered.sort_custom(func(x, y):
+		var vx: float = absf(_expand_dir(x).y)
+		var vy: float = absf(_expand_dir(y).y)
+		return vx > vy
+	)
 
 	var r: Dictionary = {}
 	var kept_specs: Array = []
@@ -191,11 +279,13 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 		var cand_pos: Vector2 = _expand_point(cand)
 		var end_dir: Vector2 = _expand_dir(cand)
 		var back_dir := -end_dir
-		var base_offsets := [0.0, 90.0, -90.0]
+		# Keep expanded junctions 3-way T/Y forks so open flanks invite curved one-way loops!
+		var side_order: Array = [90.0, -90.0] if rng.randf() < 0.5 else [-90.0, 90.0]
+		var base_offsets: Array = [0.0, side_order[0]]
 		var valid_specs: Array = []
 		var chosen_dirs: Array = [back_dir]
 		for off_deg in base_offsets:
-			var jitter := rng.randf_range(-20.0, 20.0)
+			var jitter := rng.randf_range(-16.0, 16.0)
 			var d: Vector2 = end_dir.rotated(deg_to_rad(off_deg + jitter)).normalized()
 			var ok_arm := true
 			for existing in chosen_dirs:
@@ -204,14 +294,17 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 					break
 			if not ok_arm:
 				continue
-			var play_len := rng.randf_range(35.0, 43.0)
+			var play_len := rng.randf_range(34.0, 42.0)
 			var bend := 0.0
 			if rng.randf() < 0.78:
-				var bmag := rng.randf_range(12.0, 24.0)
+				var bmag := rng.randf_range(10.0, 20.0)
 				bend = bmag if rng.randf() < 0.5 else -bmag
+			# Keep vertical continuation stubs close to center spine
+			if absf(off_deg) < 1.0 and absf(cand_pos.x + d.x * play_len) > EXPAND_X_LIMIT:
+				bend = -signf(cand_pos.x + d.x * play_len) * 14.0
 			var wave := 0.0
 			if rng.randf() < 0.72:
-				var wmag := rng.randf_range(3.2, 5.4)
+				var wmag := rng.randf_range(3.0, 5.2)
 				wave = wmag if rng.randf() < 0.5 else -wmag
 			var spec := _try_stub_spec(world, cand, cand_pos, d, play_len, bend, wave)
 			if spec.is_empty():
@@ -221,6 +314,13 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 			if not spec.is_empty():
 				valid_specs.append(spec)
 				chosen_dirs.append(d)
+		# If 3-way stub attempt failed on one side, try the opposite flank
+		if valid_specs.size() < 2:
+			var alt_d: Vector2 = end_dir.rotated(deg_to_rad(side_order[1])).normalized()
+			if chosen_dirs.all(func(ex): return absf(ex.angle_to(alt_d)) >= MIN_ARM_ANGLE):
+				var alt_spec := _try_stub_spec(world, cand, cand_pos, alt_d, 34.0, 0.0, 0.0)
+				if not alt_spec.is_empty():
+					valid_specs.append(alt_spec)
 		if valid_specs.size() >= 2:
 			r = cand
 			kept_specs = valid_specs
@@ -338,6 +438,7 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 			"expand_s": float(info.expand_s),
 			"offscreen_tail": float(info.offscreen_tail),
 			"is_curved": bool(info.is_curved),
+			"narrow": false,
 			"center_path": cp,
 			"center_pts": cp.points,
 			"lane_ab": nab,
@@ -425,6 +526,7 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 	world._route_cache.clear()
 	world.events.append({
 		"type": "city_expanded",
+		"loop": false,
 		"node_id": new_node.id,
 		"pos": new_node.pos,
 		"new_road_indices": new_road_indices,
@@ -434,7 +536,6 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 
 static func _try_stub_spec(world, skip_road: Dictionary, origin: Vector2, dir: Vector2, play_len: float, bend_deg: float, wave_amp: float) -> Dictionary:
 	var info := MapBuilder.make_stub_center_path(origin, dir, play_len, bend_deg, wave_amp, OFFSCREEN_TAIL)
-	# Check clearance only for the playable stretch (off-screen tails run past the viewport)
 	var play_pts := PackedVector2Array()
 	var es := float(info.expand_s)
 	for i in 17:
