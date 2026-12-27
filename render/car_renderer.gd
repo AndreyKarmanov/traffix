@@ -51,11 +51,15 @@ func spawn_parking_car(e: Dictionary) -> void:
 		heading = heading.normalized()
 	var length: float = float(e.get("length", 3.4))
 	var at: Vector2 = e.get("at", Vector2.ZERO)
-	var house_pos: Vector2 = e.get("house_pos", at)
+	var stall: int = int(e.get("stall", -1))
+	var house_pos: Vector2 = e.get("stall_pos", e.get("house_pos", at))
 	var p0: Vector2 = at - heading * (length * 0.5)
 	_parking_cars.append({
 		"id": int(e.get("car_id", 0)),
 		"color_idx": int(e.get("color_idx", e.get("car_id", 0))),
+		"house_id": int(e.get("house_id", -1)),
+		"stall": stall,
+		"is_lot": stall >= 0,
 		"p0": p0,
 		"c": p0 + heading * 2.6,
 		"p2": house_pos,
@@ -66,13 +70,30 @@ func spawn_parking_car(e: Dictionary) -> void:
 	})
 
 
+func is_stall_entering(house_id: int, stall: int) -> bool:
+	for p in _parking_cars:
+		if int(p.get("house_id", -1)) == house_id and int(p.get("stall", -1)) == stall:
+			return true
+	return false
+
+
+static func is_car_elevated(car) -> bool:
+	return car.place == Car.Place.LANE and car.lane != null and car.lane.is_elevated_at(car.s - car.length * 0.5)
+
+
 func draw_cars(ci: CanvasItem, world, clock: float, offset: Vector2, ppu: float) -> void:
+	draw_ground_cars(ci, world, clock, offset, ppu)
+	draw_bridge_cars(ci, world, clock, offset, ppu)
+
+
+func draw_ground_cars(ci: CanvasItem, world, clock: float, offset: Vector2, ppu: float) -> void:
 	var alpha: float = world.interp_alpha()
 	var seen_count := 0
 	for lane in world.lanes:
 		for car in lane.cars:
 			seen_count += 1
-			_draw_one(ci, car, world, clock, offset, ppu, alpha)
+			if not is_car_elevated(car):
+				_draw_one(ci, car, world, clock, offset, ppu, alpha)
 	for n in world.intersections:
 		for car in n.box_cars:
 			seen_count += 1
@@ -81,6 +102,16 @@ func draw_cars(ci: CanvasItem, world, clock: float, offset: Vector2, ppu: float)
 		_draw_parking_one(ci, p, clock, offset, ppu)
 	if _vis_squash.size() > seen_count + 40:
 		_vis_squash.clear()
+
+
+func draw_bridge_cars(ci: CanvasItem, world, clock: float, offset: Vector2, ppu: float) -> void:
+	var alpha: float = world.interp_alpha()
+	for lane in world.lanes:
+		if not lane.has_bridge():
+			continue
+		for car in lane.cars:
+			if is_car_elevated(car):
+				_draw_one(ci, car, world, clock, offset, ppu, alpha)
 
 
 func _draw_parking_one(ci: CanvasItem, p: Dictionary, clock: float, offset: Vector2, ppu: float) -> void:
@@ -94,8 +125,9 @@ func _draw_parking_one(ci: CanvasItem, p: Dictionary, clock: float, offset: Vect
 	var h: Vector2 = tang.normalized() if tang.length_squared() > 0.0001 else (p2 - p0).normalized()
 	var rgt: Vector2 = Geo.right_of(h)
 
-	var scale_k := lerpf(1.0, 0.80, t)
-	var fade := 1.0 if t < 0.72 else clampf(1.0 - (t - 0.72) / 0.28, 0.0, 1.0)
+	var is_lot: bool = bool(p.get("is_lot", false))
+	var scale_k: float = lerpf(1.0, 0.68, e) if is_lot else lerpf(1.0, 0.80, t)
+	var fade: float = 1.0 if (is_lot or t < 0.72) else clampf(1.0 - (t - 0.72) / 0.28, 0.0, 1.0)
 	var len: float = float(p.length) * 0.96
 	var w: float = float(p.length) * 0.64
 	var hl := len / 2.0
@@ -152,7 +184,35 @@ func _draw_one(ci: CanvasItem, car, world, clock: float, offset: Vector2, ppu: f
 	var body_alpha := 1.0
 
 	# Distance-driven quadratic Bezier driveway pull-out (never slides sideways while stopped)
-	if car.origin_house != null and car.place == Car.Place.LANE and car.lane == car.origin_house.lane:
+	var on_lot_lane: bool = false
+	var orig_s: float = 0.0
+	if car.origin_house != null and car.origin_house.is_parking_lot() and car.origin_stall >= 0 and car.place == Car.Place.LANE:
+		if car.lane == car.origin_house.lane:
+			on_lot_lane = true
+			orig_s = car.origin_house.lane_s
+		elif car.origin_house.is_island and car.lane == car.origin_house.alt_lane:
+			on_lot_lane = true
+			orig_s = car.origin_house.alt_s
+	if on_lot_lane:
+		var travel: float = car.s - orig_s
+		var eff_pull: float = minf(6.4, maxf(1.5, car.lane.length - orig_s - 0.5))
+		if travel >= 0.0 and travel < eff_pull:
+			var u: float = clampf(travel / eff_pull, 0.0, 1.0)
+			var start_pose: Dictionary = car.lane.pose_at(orig_s)
+			var join_pose: Dictionary = car.lane.pose_at(minf(car.lane.length, orig_s + eff_pull))
+			var off: float = world.tuning.house_offset() - (world.tuning.box_size * 0.14 if car.origin_house.home_lane == car.origin_house.lane else 0.0)
+			var p0: Vector2 = Geometry.parking_stall_pos(car.origin_house, car.origin_stall, world.tuning)
+			var side_sign: float = -1.0 if car.origin_house.is_island else 1.0
+			var cp: Vector2 = start_pose.pos + Geo.right_of(start_pose.heading) * (off * 0.18 * side_sign) + start_pose.heading * 0.8
+			var p2: Vector2 = join_pose.pos - join_pose.heading * (car.length * 0.5)
+			pos = p0.lerp(cp, u).lerp(cp.lerp(p2, u), u)
+			var tang: Vector2 = (cp - p0).lerp(p2 - cp, u)
+			if tang.length_squared() > 0.0001:
+				h = tang.normalized()
+			rgt = Geo.right_of(h)
+			extra_scale = lerpf(0.68, 1.0, clampf(u / 0.25, 0.0, 1.0))
+			body_alpha = 1.0
+	elif car.origin_house != null and car.place == Car.Place.LANE and car.lane == car.origin_house.lane:
 		var travel: float = car.s - car.origin_house.lane_s
 		if travel >= 0.0 and travel < PULL_OUT_DIST:
 			var u := clampf(travel / PULL_OUT_DIST, 0.0, 1.0)

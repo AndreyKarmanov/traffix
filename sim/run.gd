@@ -196,11 +196,11 @@ func _trigger_wave_complete() -> void:
 			state = State.EXPANDING
 			_expand_timer = EXPAND_DURATION
 			return
-	# Odd waves >= 3 (3, 5): weave a curved narrow one-way flank loop (zero zoom-out!)
-	elif next_wave % 2 == 1 and next_wave >= 3 and CityExpander.can_expand_loop(world):
+	# Odd waves >= 3 (3, 5, 7): weave a zero-extra-light pathway (bypass, overpass bridge, park split, or courtyard!)
+	elif next_wave % 2 == 1 and next_wave >= 3 and CityExpander.can_expand_pathway(world):
 		world.spawning_enabled = false
-		var lres := CityExpander.expand_loop(world, rng)
-		if lres.get("ok", false):
+		var pres := CityExpander.expand_pathway(world, rng)
+		if pres.get("ok", false):
 			state = State.EXPANDING
 			_expand_timer = EXPAND_DURATION
 			return
@@ -227,11 +227,14 @@ func _find_pickup_spot() -> Vector2:
 		bounds = bounds.expand(n.pos + Vector2(-11.0, -11.0)).expand(n.pos + Vector2(11.0, 11.0))
 	for r in world.roads:
 		if r.b != null:
-			if r.has("center_pts"):
-				for pt in r.center_pts:
-					bounds = bounds.expand(pt)
-			else:
-				bounds = bounds.expand(r.p_b)
+			for l in r.get("lanes", [r.lane_ab]):
+				if l == null or l.one_way_closed:
+					continue
+				if l.path != null:
+					for pt in l.path.points:
+						bounds = bounds.expand(pt)
+				else:
+					bounds = bounds.expand(l.start).expand(l.end)
 	for h in world.houses:
 		if h.is_parking_lot():
 			var hc: Vector2 = world.house_center(h)
@@ -446,9 +449,9 @@ func valid_targets(card_id: String) -> Array:
 	var ids: Array = []
 	match def.target:
 		"intersection":
-			ids = world.intersections.map(func(n): return n.id)
+			ids = world.intersections.filter(func(n): return not n.is_link_secondary).map(func(n): return n.id)
 		"road":
-			ids = world.roads.map(func(r): return r.index)
+			ids = world.roads.filter(func(r): return not bool(r.get("median_bridge", false))).map(func(r): return r.index)
 		"house":
 			ids = world.houses.map(func(h): return h.id)
 		"none":

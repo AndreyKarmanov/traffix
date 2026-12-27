@@ -1,6 +1,9 @@
 extends RefCounted
+## Validates the unified procedural Lane-First "Split & Snap" starter generator
+## across 40 consecutive seeds (all 4 motifs + procedural angles/waves/styles).
 
-const MapGenerator = preload("res://sim/map_generator.gd")
+const CityExpander = preload("res://sim/city_expander.gd")
+const MapBuilder = preload("res://sim/map_builder.gd")
 const World = preload("res://sim/world.gd")
 const Tuning = preload("res://sim/tuning.gd")
 
@@ -9,20 +12,33 @@ var a
 
 func test_generated_maps_are_playable() -> void:
 	for seed_value in 40:
-		var w = World.new(Tuning.new(), seed_value, MapGenerator.generate(seed_value))
-		a.is_true(w.intersections.size() >= 4, "seed %d has junctions" % seed_value)
-		a.is_true(w.houses.size() >= 5, "seed %d has houses (%d)" % [seed_value, w.houses.size()])
-		for n in w.intersections:
-			a.is_true(n.arms.size() >= 3, "seed %d junction has 3+ arms" % seed_value)
+		var m: Dictionary = CityExpander.initial_map(seed_value)
+		var w = World.new(Tuning.load_default(), seed_value, m)
+		var net := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
+		a.eq(MapBuilder.validate(net), [], "seed %d (%s) validates" % [seed_value, m.name])
+		a.eq(CityExpander.tappable_count(w), 1, "seed %d (%s) has 1 tappable light" % [seed_value, m.name])
+		a.eq(w.houses.size(), 5, "seed %d (%s) has 5 buildings" % [seed_value, m.name])
+		for e in w._entries:
+			a.is_true(not w._reachable_exits(e).is_empty(), "seed %d entry %d reaches exit" % [seed_value, e.id])
+		for h in w.houses:
+			var info: Dictionary = w._routes_from(h.lane)
+			a.is_true(w._exits.any(func(ex): return info.dist.has(ex.id)), "seed %d house %d exits" % [seed_value, h.id])
 		w.spawning_enabled = true
 		w.flow = true
+		w.tuning.red_light_limit = 1000.0
+		w.tuning.max_backlog = 100
 		for n in w.intersections:
-			n.auto_interval = 3.0
-		for i in 600:
+			if n.is_tappable() and not n.is_link_secondary:
+				n.auto_interval = 2.8
+		for i in 450:
 			w.tick(0.1)
-		a.is_true(w.stats.completed > 0, "seed %d moves cars" % seed_value)
+			if i % 30 == 0:
+				for n in w.intersections:
+					if n.is_tappable() and not n.is_link_secondary and n.linked_partner != null:
+						w.tap_light(n.id)
+		a.is_true(w.stats.completed > 0, "seed %d (%s) moves cars (completed=%d)" % [seed_value, m.name, w.stats.completed])
 
 
 func test_same_seed_same_map() -> void:
-	a.eq(MapGenerator.generate(5), MapGenerator.generate(5))
-	a.is_true(MapGenerator.generate(5) != MapGenerator.generate(6))
+	a.eq(CityExpander.initial_map(5), CityExpander.initial_map(5))
+	a.is_true(CityExpander.initial_map(5) != CityExpander.initial_map(6))

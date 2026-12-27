@@ -227,7 +227,12 @@ func _press(pos: Vector2) -> void:
 			for h in run.world.houses:
 				if h.can_manual_release():
 					lot_d = minf(lot_d, run.world.house_center(h).distance_to(wp))
-			var light_d: float = run.world.intersections[id].pos.distance_to(wp) if id >= 0 else INF
+			var light_d := INF
+			if id >= 0:
+				var ln = run.world.intersections[id]
+				light_d = ln.pos.distance_to(wp)
+				if ln.linked_partner != null:
+					light_d = minf(light_d, minf(ln.linked_partner.pos.distance_to(wp), ln.link_center().distance_to(wp)))
 			if lot_d <= 10.5 and lot_d < light_d:
 				if run.world.tap_parking_lot(wp, 10.5):
 					if sfx != null:

@@ -73,15 +73,22 @@ func _compute_bounds(snap: bool = false) -> void:
 		rect = rect.expand(n.pos + Vector2(-13.5, -13.5)).expand(n.pos + Vector2(13.5, 13.5))
 	for r in world.roads:
 		if r.b != null:
-			if r.has("center_pts"):
-				for pt in r.center_pts:
-					rect = rect.expand(pt + Vector2(-3.5, -3.5)).expand(pt + Vector2(3.5, 3.5))
-			else:
-				rect = rect.expand(r.p_a).expand(r.p_b)
+			for l in r.get("lanes", [r.lane_ab]):
+				if l == null or l.one_way_closed:
+					continue
+				if l.path != null:
+					for pt in l.path.points:
+						rect = rect.expand(pt + Vector2(-4.0, -4.0)).expand(pt + Vector2(4.0, 4.0))
+				else:
+					rect = rect.expand(l.start).expand(l.end)
 	for h in world.houses:
 		if h.is_parking_lot():
 			var hc := Geometry.house_center(h, world.tuning)
 			rect = rect.expand(hc + Vector2(-6.0, -6.0)).expand(hc + Vector2(6.0, 6.0))
+	for pf in world.park_features:
+		var fp: Vector2 = pf.pos
+		var fr: float = maxf(float(pf.get("rx", 3.0)), float(pf.get("ry", 3.0))) + 3.0
+		rect = rect.expand(fp + Vector2(-fr, -fr)).expand(fp + Vector2(fr, fr))
 	var c := rect.get_center()
 	var w := maxf(rect.size.x, 42.0)
 	var h := maxf(rect.size.y, 54.0)
@@ -95,7 +102,7 @@ func _compute_bounds(snap: bool = false) -> void:
 func target_pos(kind: String, id: int) -> Vector2:
 	match kind:
 		"intersection":
-			return world.intersections[id].pos
+			return world.intersections[id].link_center()
 		"house":
 			return Geometry.house_center(world.houses[id], world.tuning)
 		"road":
@@ -151,7 +158,7 @@ func _process(delta: float) -> void:
 			continue
 		var clearing: bool = n.light.state == TrafficLight.State.CLEARING
 		for arm in n.arms:
-			if arm.one_way == 1:
+			if arm.one_way == 1 or arm.is_median:
 				continue
 			var key := "%d:%d" % [n.id, arm.index]
 			var is_g: bool = n.light.is_green(arm.index)
@@ -208,7 +215,14 @@ func _process(delta: float) -> void:
 			"exited":
 				pass
 			"arrived":
-				_cars.spawn_parking_car(e)
+				var ev: Dictionary = e
+				var stall_idx: int = int(e.get("stall", -1))
+				if stall_idx >= 0 and e.has("house_id"):
+					var hid: int = int(e.get("house_id", -1))
+					if hid >= 0 and hid < world.houses.size():
+						ev = e.duplicate()
+						ev["stall_pos"] = Geometry.parking_stall_pos(world.houses[hid], stall_idx, world.tuning)
+				_cars.spawn_parking_car(ev)
 			"flow_pass":
 				var c: int = int(e.get("combo", 1))
 				if sfx != null:
@@ -269,7 +283,18 @@ func _process(delta: float) -> void:
 				_env.animate_new_roads(e.get("new_road_indices", []))
 				_particles.spawn_expand_burst(e.pos)
 				if ui != null:
-					ui.show_toast("New loop!" if bool(e.get("loop", false)) else "Town grew!", MINT)
+					var pkind: String = str(e.get("pathway_kind", "junction"))
+					var msg := "Town grew!"
+					match pkind:
+						"bypass":
+							msg = "New bypass!"
+						"bridge":
+							msg = "New overpass!"
+						"courtyard":
+							msg = "New courtyard!"
+						"park_split":
+							msg = "New parkway!"
+					ui.show_toast(msg, MINT)
 				_cam.add_trauma(0.12)
 				if sfx != null:
 					sfx.play_expand()
@@ -313,25 +338,33 @@ func _draw() -> void:
 	var screen_rect := Rect2(Vector2.ZERO, get_viewport_rect().size)
 	_env.draw_ground(self, screen_rect, world, _cam.offset, _cam.ppu, wave)
 	_env.draw_trees(self, _clock)
-	_env.draw_roads(self, world, _clock)
+	_env.draw_ground_roads(self, world, _clock)
 	_particles.draw_scorches(self)
-	_env.draw_houses(self, world, _clock, _cam.offset, _cam.ppu)
+	_env.draw_houses(self, world, _clock, _cam.offset, _cam.ppu, _cars)
 	for n in world.intersections:
 		_draw_controls(n)
 	# Stop bars + active-assist upgrade cues under cars
 	for n in world.intersections:
 		_draw_signal_bars(n)
-	# Ground-level vehicles
-	_cars.draw_cars(self, world, _clock, _cam.offset, _cam.ppu)
+	# Ground-level vehicles (slide cleanly underneath bridges!)
+	_cars.draw_ground_cars(self, world, _clock, _cam.offset, _cam.ppu)
+	# Elevated bridge decks, cast shadows, and parapet rails
+	_env.draw_bridge_roads(self, world)
+	# Elevated vehicles riding cleanly ON TOP of bridges
+	_cars.draw_bridge_cars(self, world, _clock, _cam.offset, _cam.ppu)
 	# Upright miniature 3-bulb corner traffic lights drawn crisp above road edges
 	for n in world.intersections:
 		_draw_signal_fixtures(n)
 	# Persistent on-map upgrade pickups
 	_draw_pickups()
 	if show_first_tap_hint and not world.intersections.is_empty():
-		var c: Vector2 = world.intersections[0].pos
+		var hnode = world.intersections[0]
 		var pulse := 0.5 + 0.5 * sin(_clock * 3.8)
-		draw_arc(c, 4.4 + pulse * 0.9, 0.0, TAU, 36, Color(GOLD, 0.55 + 0.3 * pulse), 0.55)
+		if hnode.linked_partner != null:
+			var hc: Vector2 = hnode.link_center()
+			draw_arc(hc, hnode.pos.distance_to(hnode.linked_partner.pos) * 0.5 + 4.4 + pulse * 0.8, 0.0, TAU, 44, Color(GOLD, 0.55 + 0.3 * pulse), 0.55)
+		else:
+			draw_arc(hnode.pos, 4.4 + pulse * 0.9, 0.0, TAU, 36, Color(GOLD, 0.55 + 0.3 * pulse), 0.55)
 	_draw_highlights()
 	_draw_build()
 	_particles.draw_particles(self)
@@ -402,7 +435,7 @@ func _draw_signal_bars(n) -> void:
 		draw_line(tr, bl, bcol, 0.24)
 
 	# Calm Drivers: sky-blue painted curb corner highlights + flat NE corner clock-dial stencil
-	if n.patience > 0.0:
+	if n.patience > 0.0 and not n.is_link_secondary:
 		var pcol := Color("5c9ead")
 		for k in 4:
 			var a0 := k * (PI * 0.5) + 0.16
@@ -427,7 +460,7 @@ func _draw_signal_bars(n) -> void:
 		draw_circle(n.pos, n.half * 0.32, Color(GOLD, 0.35 + 0.25 * pulse))
 
 	for arm in n.arms:
-		if arm.one_way == 1 or arm.in_lane == null or arm.in_lane.one_way_closed:
+		if arm.one_way == 1 or arm.is_median or arm.in_lane == null or arm.in_lane.one_way_closed or arm.in_lane.is_median_bridge:
 			continue
 		var is_green: bool = light.is_green(arm.index)
 		var is_amber: bool = clearing and light.phases[light.current].has(arm.index)
@@ -471,7 +504,7 @@ func _draw_signal_fixtures(n) -> void:
 
 	var fixtures: Array = []
 	for arm in n.arms:
-		if arm.one_way == 1 or arm.in_lane == null or arm.in_lane.one_way_closed:
+		if arm.one_way == 1 or arm.is_median or arm.in_lane == null or arm.in_lane.one_way_closed or arm.in_lane.is_median_bridge:
 			continue
 		var is_green: bool = light.is_green(arm.index)
 		var is_amber: bool = clearing and light.phases[light.current].has(arm.index)
@@ -631,13 +664,20 @@ func _draw_highlights() -> void:
 		var w := 0.65 if not hot else 1.1
 		match kind:
 			"intersection":
-				draw_arc(world.intersections[id].pos, world.intersections[id].half * 2.15, 0.0, TAU, 36, col, w)
+				var hn = world.intersections[id]
+				if hn.linked_partner != null:
+					draw_arc(hn.link_center(), hn.pos.distance_to(hn.linked_partner.pos) * 0.5 + hn.half * 2.0, 0.0, TAU, 44, col, w)
+				else:
+					draw_arc(hn.pos, hn.half * 2.15, 0.0, TAU, 36, col, w)
 			"house":
 				draw_arc(target_pos(kind, id), 4.4, 0.0, TAU, 32, col, w)
 			"road":
 				var r = world.roads[id]
-				var pts: PackedVector2Array = r.get("center_pts", PackedVector2Array([r.p_a, r.p_b]))
-				draw_polyline(pts, Color(col.r, col.g, col.b, 0.42 if not hot else 0.7), world.tuning.box_size + 1.8, true)
+				for l in r.get("lanes", [r.lane_ab]):
+					if l == null or l.one_way_closed:
+						continue
+					var lpts: PackedVector2Array = l.path.points if l.path != null else PackedVector2Array([l.start, l.end])
+					draw_polyline(lpts, Color(col.r, col.g, col.b, 0.42 if not hot else 0.7), world.tuning.box_size * 0.5 + 1.8, true)
 
 
 func _draw_build() -> void:

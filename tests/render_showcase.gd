@@ -1,6 +1,6 @@
 extends Node2D
 ## Visual showcase generator: renders 6 deterministic scenes to build/showcase/*.png
-## verifying every Traffix v2.3 visual, framing, building, and road-marking change.
+## verifying every Lane-First "Split & Snap" motif, rendering layer, and UI state.
 ## Run: xvfb-run -a godot --path . res://tests/render_showcase.tscn
 
 const Run = preload("res://sim/run.gd")
@@ -36,74 +36,64 @@ func _setup_stage(idx: int) -> void:
 	tuning.red_light_limit = 1000.0
 	tuning.max_backlog = 100
 	match idx:
-		0: # Park Split Boulevard: tighter framing + Parking Lot + Shop + Office + pond/park couplet
-			_run = Run.new(tuning, 1)
+		0: # Seed 0: Smooth C2 Park & Pond Split Boulevard (zero fake nodes, zero V-kink!)
+			_run = Run.new(tuning, 0)
 			_run.begin_play()
+			_run.mark_first_tap()
 			for h in _run.world.houses:
 				if h.is_parking_lot():
+					h.reset_lot()
 					for k in mini(2, h.capacity):
-						h.parked.append({"color_idx": k + 1, "type_id": "car", "speed": 8.0, "length": 3.4})
+						h.park_car({"color_idx": k + 1, "type_id": "car", "speed": 8.0, "length": 3.4})
 			for i in 120:
 				_run.advance(0.05)
-		1: # Riverbend Boulevard: ALL 5 real-world road markings (dark highway Express Lane + lane-centered Slip Lane arrow!)
-			_run = Run.new(tuning, 0)
+			_run.world.drain_events()
+		1: # Seed 1: Dual-side drive-through Island Courtyard + Express Lane + Slip Lane markings
+			_run = Run.new(tuning, 1)
 			_run.begin_play()
 			_run.mark_first_tap()
 			_run.world.apply_card("right_on_red", 0)
 			_run.world.apply_card("fast_intersection", 0)
 			_run.world.apply_card("patience", 0)
 			_run.world.apply_card("siren_override", 0)
-			_run.world.apply_card("fast_road", 0)
-			_run.world.apply_card("fast_road", 1)
-			for i in 110:
-				_run.advance(0.05)
-		2: # Portrait staggered spine with bold sweeping >= 58° cubic scenic loops & scenic Parking Lot
-			_run = Run.new(tuning, 3) # Coastal T-Boulevard
-			_run.begin_play()
-			_run.mark_first_tap()
-			var rng := RandomNumberGenerator.new()
-			rng.seed = 42
-			CityExpander.expand(_run.world, rng)
-			CityExpander.expand_loop(_run.world, rng)
-			CityExpander.expand(_run.world, rng)
-			CityExpander.expand_loop(_run.world, rng)
-			_run.world.apply_card("right_on_red", 0)
-			_run.world.apply_card("fast_intersection", 1)
-			_run.world.apply_card("siren_override", 1)
-			_run.world.apply_card("fast_road", 0)
+			_run.world.apply_card("fast_road", 2)
 			for h in _run.world.houses:
 				if h.is_parking_lot():
-					for k in mini(3, h.capacity):
-						h.parked.append({"color_idx": k * 2, "type_id": "car", "speed": 8.0, "length": 3.4})
-			for i in 220:
-				_run.world.tick(World.STEP)
-			_run.world.drain_events()
-		3: # Full Parking Lot pulsing amber countdown + Shop + Office showcase
-			_run = Run.new(tuning, 1)
-			_run.begin_play()
-			_run.mark_first_tap()
-			_run.world.apply_card("right_on_red", 0)
-			_run.world.apply_card("patience", 0)
-			_run._spawn_pickup(false)
-			for p in _run.pickups:
-				p.age = 1.0
+					h.reset_lot()
+					for k in mini(2, h.capacity):
+						h.park_car({"color_idx": k * 2 + 1, "type_id": "car", "speed": 8.0, "length": 3.4})
 			for i in 120:
-				_run.world.tick(World.STEP)
-			for h in _run.world.houses:
-				if h.is_parking_lot():
-					h.capacity = 5
-					h.parked.clear()
-					for k in 5:
-						h.parked.append({"color_idx": k, "type_id": "car", "speed": 8.0, "length": 3.4})
-					h.burst_timer = 1.6
+				_run.advance(0.05)
 			_run.world.drain_events()
-		4: # Clean curse-free Upgrade Draft overlay with road-marking icons
+		2: # Seed 2: Divided Boulevard Crossing (1 linked light, 4 outer 3-bulb heads, landscaped medians!)
+			_run = Run.new(tuning, 2)
+			_run.begin_play()
+			_run.mark_first_tap()
+			for i in 130:
+				_run.advance(0.05)
+			_run.world.drain_events()
+		3: # Seed 7: Free-Flow Bypass & Elevated Overpass Bridge with cast shadow & parapet rails!
+			_run = Run.new(tuning, 7)
+			_run.begin_play()
+			_run.mark_first_tap()
+			for i in 140:
+				_run.advance(0.05)
+			# Ensure a live car rides directly across the elevated bridge deck AND a ground car passes near!
+			for l in _run.world.lanes:
+				if l.has_bridge():
+					var bc = _run.world.new_car([l])
+					var sp: Dictionary = l.bridge_spans[0]
+					bc.s = (float(sp.s0) + float(sp.s1)) * 0.52
+					bc.color_idx = 1
+					l.insert_car(bc)
+			_run.world.drain_events()
+		4: # Clean curse-free 6-card Upgrade Draft overlay
 			_run = Run.new(tuning, 0)
 			_run.begin_play()
 			_run.wave = 3
 			_run._spawn_pickup(false)
 			_run.tap_pickup(_run.pickups[0].pos)
-		5: # High combo HUD + pickup + sparks + explosion
+		5: # High combo HUD + pickup + waiting rings + FX
 			_run = Run.new(tuning, 1)
 			_run.begin_play()
 			_run.mark_first_tap()
@@ -116,16 +106,16 @@ func _setup_stage(idx: int) -> void:
 				p.age = 1.0
 			for i in 120:
 				_run.world.tick(World.STEP)
-			_run.world.events.append({"type": "close_call", "at": Vector2(0, -16), "points": 18, "combo": 6})
-			_run.world.events.append({"type": "exploded", "at": Vector2(12, -16), "car": null})
+			_run.world.events.append({"type": "close_call", "at": Vector2(0, -18), "points": 18, "combo": 6})
+			_run.world.events.append({"type": "exploded", "at": Vector2(12, -18), "car": null})
 
 	view.world = _run.world
 	view.wave = _run.wave
 	view.pickups = _run.pickups
 	if idx == 5:
-		view._particles.spawn_wait_ring(Vector2(-9.0, -16.0), Color("e8a838"), false)
+		view._particles.spawn_wait_ring(Vector2(-9.0, -18.0), Color("e8a838"), false)
 		view._particles.spawn_wait_ring(Vector2(1.5, 4.0), Color("e05a4f"), true)
-	view._env.update(2.0) # finish road growth animations so settled layout is visible
+	view._env.update(2.0)
 	ui.setup(_run, view, self, 120, null)
 	view.show_first_tap_hint = false
 
@@ -135,9 +125,9 @@ func _process(_delta: float) -> void:
 	if _frames == 8:
 		var names := [
 			"01_park_split_boulevard.png",
-			"02_road_markings_showcase.png",
-			"03_portrait_spine_with_loops.png",
-			"04_parking_lot_shop_office.png",
+			"02_island_courtyard_and_markings.png",
+			"03_divided_boulevard_crossing.png",
+			"04_bypass_and_overpass_bridge.png",
 			"05_clean_upgrade_draft.png",
 			"06_combo_and_fx.png",
 		]

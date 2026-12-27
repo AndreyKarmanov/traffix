@@ -23,6 +23,7 @@ var to_arm := 0
 var movement = null
 
 var origin_house = null # House or null (= outside edge)
+var origin_stall := -1 # Parking lot stall index (0..capacity-1) when exiting a parking lot
 var dest_house = null # House or null (= outside edge)
 
 var wait_time := 0.0 # continuous time spent stopped

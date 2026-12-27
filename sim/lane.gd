@@ -23,6 +23,10 @@ var speed_mult := 1.0
 var loading_bay := false # delivery trucks pull off the road and don't block traffic
 var one_way_closed := false # opposing direction disabled by a one-way avenue
 var freight_corridor := false # entry lane spawns heavy rigs frequently
+var corridor_id := -1 # owning corridor index in world.roads
+var is_standalone := false # true for genuine 1-way lanes with opposite == null
+var is_median_bridge := false # internal median lane joining linked divided-crossing halves
+var bridge_spans: Array = [] # [{"s0": float, "s1": float}] elevated overpass spans
 
 
 func setup(p_start: Vector2, p_end: Vector2) -> void:
@@ -53,6 +57,21 @@ func is_entry() -> bool:
 
 func is_exit() -> bool:
 	return to_node == null
+
+
+func has_bridge() -> bool:
+	return not bridge_spans.is_empty()
+
+
+func is_elevated_at(s: float) -> bool:
+	for sp in bridge_spans:
+		if s >= float(sp.s0) and s <= float(sp.s1):
+			return true
+	return false
+
+
+func is_one_way_solo() -> bool:
+	return is_standalone or opposite == null or opposite.one_way_closed
 
 
 func point_at(s: float) -> Vector2:

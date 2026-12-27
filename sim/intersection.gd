@@ -9,14 +9,15 @@ const Path = preload("res://sim/path.gd")
 const TrafficLight = preload("res://sim/traffic_light.gd")
 
 
-enum Ctl { LIGHT, STOP, ROUNDABOUT }
+enum Ctl { LIGHT, STOP, ROUNDABOUT, MERGE }
 
 
 class Arm:
 	extends RefCounted
 	var index := 0
 	var dir := Vector2.ZERO # outward from the intersection centre
-	var one_way := 0 # 0 = two-way, +1 = narrow outbound-only, -1 = narrow inbound-only
+	var one_way := 0 # 0 = two-way, +1 = 1-way outbound-only, -1 = 1-way inbound-only
+	var is_median := false # true on internal median arms of a linked divided boulevard crossing
 	var in_point := Vector2.ZERO # where the arriving lane meets the box
 	var out_point := Vector2.ZERO # where the leaving lane starts
 	var in_lane = null
@@ -45,6 +46,12 @@ var siren_override := false # ambulances automatically trigger green on approach
 var historic := false # Historic Plaza curse: no upgrades here, 2x score on crossing
 var green_phase_clears := 0 # waiting cars cleared during current green phase
 var green_phase_had_queue := false
+var last_merged_arm := -1 # zipper alternation memory for Ctl.MERGE
+var yield_arm := -1 # secondary ramp arm on Ctl.MERGE (draws yield triangles)
+var linked_partner = null # paired Intersection for divided boulevard crossings
+var is_link_secondary := false # true on second half so pair acts as 1 light
+var median_lanes: Array = [] # internal median lanes cleared before linked phase flips
+var force_control := -1 # optional explicit control override (e.g. Ctl.MERGE)
 
 var _movements := {}
 
@@ -55,23 +62,25 @@ func _init(p_id: int, p_name: String, p_pos: Vector2) -> void:
 	pos = p_pos
 
 
-func add_arm(dir: Vector2, p_one_way: int = 0) -> void:
+func add_arm(dir: Vector2, p_one_way: int = 0, p_is_median: bool = false) -> void:
 	var arm := Arm.new()
 	arm.index = arms.size()
 	arm.dir = dir.normalized() if dir.length_squared() > 0.0001 else Vector2.RIGHT
 	arm.one_way = p_one_way
+	arm.is_median = p_is_median
 	arms.append(arm)
 
 
 ## Add an arm in clockwise order after the node is finalized (a new road).
 ## Returns {arm, map} where map sends each old arm index to its new index.
-func insert_arm(dir: Vector2, box_size: float, clearance_time: float, p_one_way: int = 0) -> Dictionary:
+func insert_arm(dir: Vector2, box_size: float, clearance_time: float, p_one_way: int = 0, p_is_median: bool = false) -> Dictionary:
 	var old := {}
 	for arm in arms:
 		old[arm] = arm.index
 	var fresh := Arm.new()
 	fresh.dir = dir.normalized() if dir.length_squared() > 0.0001 else Vector2.RIGHT
 	fresh.one_way = p_one_way
+	fresh.is_median = p_is_median
 	arms.append(fresh)
 	arms.sort_custom(func(x, y): return Geo.arm_angle(x.dir) < Geo.arm_angle(y.dir))
 	for i in arms.size():
@@ -97,25 +106,72 @@ func wear_out(box_size: float, clearance_time: float) -> void:
 
 ## Call once all arms are added.
 func finalize(box_size: float, clearance_time: float) -> void:
-	half = box_size / 2.0
+	var in_arms: Array = []
+	var out_arms: Array = []
+	var all_ow: bool = arms.size() == 3
+	for arm in arms:
+		if arm.one_way == 0:
+			all_ow = false
+		if arm.one_way != 1 and not arm.is_median:
+			in_arms.append(arm.index)
+		if arm.one_way != -1:
+			out_arms.append(arm.index)
+	var pure_fork: bool = all_ow and (in_arms.size() == 1 or out_arms.size() == 1)
+	half = box_size * (0.34 if pure_fork else 0.5)
 	lane_width = box_size / 2.0
 	for arm in arms:
 		if arm.one_way != 0:
-			# Narrow one-way road meets the intersection centered on its arm axis
+			# Standalone 1-way carriageway meets the intersection centered on its arm axis
 			arm.in_point = pos + arm.dir * half
 			arm.out_point = pos + arm.dir * half
 		else:
 			arm.in_point = pos + arm.dir * half + Geo.right_of(-arm.dir) * lane_width / 2.0
 			arm.out_point = pos + arm.dir * half + Geo.right_of(arm.dir) * lane_width / 2.0
+	_movements.clear()
 	for a in arms:
 		for b in arms:
 			if a != b:
 				_movements[a.index * 16 + b.index] = _make_path(a, b)
-	light = TrafficLight.new(clearance_time, _build_phases())
+	yield_arm = -1
+	var is_merge: bool = (all_ow and in_arms.size() == 2 and out_arms.size() == 1) or force_control == Ctl.MERGE
+	if is_merge and in_arms.size() >= 2 and not out_arms.is_empty():
+		control = Ctl.MERGE
+		var out_dir: Vector2 = arms[int(out_arms[0])].dir
+		var worst_dot: float = 2.0
+		for ia in in_arms:
+			var d: float = (-arms[int(ia)].dir).dot(out_dir)
+			if d < worst_dot:
+				worst_dot = d
+				yield_arm = int(ia)
+		light = TrafficLight.new(clearance_time, [in_arms])
+	else:
+		if control == Ctl.MERGE:
+			control = Ctl.LIGHT
+		light = TrafficLight.new(clearance_time, _build_phases())
 
 
 func is_tappable() -> bool:
 	return control == Ctl.LIGHT and light.is_tappable()
+
+
+func is_free_fork() -> bool:
+	return control == Ctl.MERGE or (control == Ctl.LIGHT and not light.is_tappable())
+
+
+func is_linked_clear() -> bool:
+	if not box_cars.is_empty():
+		return false
+	if linked_partner != null:
+		if not linked_partner.box_cars.is_empty():
+			return false
+		for ml in median_lanes:
+			if not ml.cars.is_empty():
+				return false
+	return true
+
+
+func link_center() -> Vector2:
+	return (pos + linked_partner.pos) * 0.5 if linked_partner != null else pos
 
 
 ## Stop signs and roundabouts need a real tappable junction, and replace the light.
@@ -132,8 +188,8 @@ func set_control(c: int) -> void:
 					_movements[a.index * 16 + b.index] = _make_ring_path(a, b)
 
 
-func tick(dt: float) -> void:
-	light.tick(dt, box_cars.is_empty())
+func tick(dt: float, clear_ok: bool = true) -> void:
+	light.tick(dt, clear_ok and box_cars.is_empty())
 	if control == Ctl.LIGHT and auto_interval > 0.0 and light.is_tappable():
 		auto_timer += dt
 		if auto_timer >= auto_interval:
@@ -229,17 +285,30 @@ func _make_path(a, b):
 
 
 ## Only arms with incoming traffic participate in phases. Non-conflicting forks
-## (such as Park-Split couplets) get a single free-flowing phase with zero light!
+## (such as split diverges) get a single free-flowing phase with zero light!
+## Linked divided-boulevard crossings exclude internal median arms and keep
+## Phase 0 = boulevard 1-way arms, Phase 1 = outer cross-street arms.
 func _build_phases() -> Array:
 	var in_arms: Array = []
 	var out_arms: Array = []
 	for arm in arms:
-		if arm.one_way != 1:
+		if arm.one_way != 1 and not arm.is_median:
 			in_arms.append(arm.index)
 		if arm.one_way != -1:
 			out_arms.append(arm.index)
 	if in_arms.is_empty():
 		return [[0]]
+	if linked_partner != null:
+		var blvd: Array = []
+		var cross: Array = []
+		for idx in in_arms:
+			var a = arms[int(idx)]
+			if a.one_way == -1:
+				blvd.append(idx)
+			else:
+				cross.append(idx)
+		if not blvd.is_empty() and not cross.is_empty():
+			return [blvd, cross]
 	if in_arms.size() == 1:
 		return [in_arms]
 	# If zero valid movement pairs across distinct incoming arms conflict, no signal is needed!
