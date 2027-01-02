@@ -700,12 +700,25 @@ func _reachable_exits(entry) -> Array:
 
 # --- Movement -------------------------------------------------------------
 
+func stop_line_s(lane) -> float:
+	if lane == null:
+		return 0.0
+	if lane.to_node != null and lane.to_node.control == Ctl.LIGHT and lane.to_node.is_tappable() and not lane.is_median_bridge:
+		return maxf(0.0, lane.length - tuning.stop_offset)
+	return lane.length
+
+
 func _set_stopped(car, moved: float, dt: float) -> void:
 	car.stopped = moved < tuning.car_speed * dt * 0.25
 	car.braking = car.stopped or car.pace < car.prev_pace - 0.05
-	car.wait_time = car.wait_time + dt if car.stopped else 0.0
 	if car.stopped:
+		car.wait_time += dt
 		car.total_wait += dt
+		car.release_wait = maxf(car.release_wait, car.wait_time)
+	else:
+		car.wait_time = 0.0
+		if car.place == Car.Place.LANE and car.lane != null and car.lane.length - car.s > tuning.stop_offset + 2.0:
+			car.release_wait = 0.0
 
 
 func _is_yellow_committed(car, lane, node) -> bool:
@@ -713,10 +726,13 @@ func _is_yellow_committed(car, lane, node) -> bool:
 		return false
 	if not node.light.phases[node.light.current].has(lane.to_arm):
 		return false
+	var stop_s: float = stop_line_s(lane)
+	var dist: float = stop_s - car.s
+	if dist <= 0.0:
+		return true # nose already reached/crossed stop/gate line on green before flip
 	var v_eff: float = car.pace * lane.speed_mult
 	if v_eff <= 3.0:
 		return false
-	var dist: float = lane.length - car.s
 	var stop_dist: float = (v_eff * v_eff) / maxf(2.0 * tuning.decel * 0.52, 0.1)
 	return dist >= 0.0 and dist < stop_dist
 
@@ -788,15 +804,18 @@ func _update_lane(lane, dt: float) -> void:
 			must_brake = true
 			target_v = leader_pace
 		elif not car.is_on_last_lane():
-			limit = lane.length
 			can_enter_now = _can_enter_box(car, true)
+			var stop_s: float = stop_line_s(lane)
 			if not can_enter_now:
+				limit = stop_s
 				must_brake = true
 				target_v = 0.0
-			elif box_lead_s < INF and box_lead_s - box_lead_gap < limit:
-				limit = box_lead_s - box_lead_gap
-				must_brake = true
-				target_v = box_lead_pace
+			else:
+				limit = lane.length
+				if box_lead_s < INF and box_lead_s - box_lead_gap < limit:
+					limit = box_lead_s - box_lead_gap
+					must_brake = true
+					target_v = box_lead_pace
 		if car.dest_house != null and car.is_on_last_lane():
 			if car.dest_house.home_s < limit:
 				limit = car.dest_house.home_s
@@ -976,7 +995,7 @@ func _can_enter_box(car, allow_yellow: bool = false) -> bool:
 	if not lane.is_median_bridge and not node.light.is_green(lane.to_arm):
 		var yellow_ok: bool = allow_yellow and _is_yellow_committed(car, lane, node)
 		# Hold stopped Slip Lane right-turners while the intersection is CLEARING.
-		var turn_ok: bool = node.right_on_red and node.light.state == 0 and node.is_right_turn(lane.to_arm, nxt.from_arm) and car.wait_time >= tuning.stop_pause
+		var turn_ok: bool = node.right_on_red and node.light.state == 0 and node.is_right_turn(lane.to_arm, nxt.from_arm) and maxf(car.wait_time, car.release_wait) >= tuning.stop_pause
 		if not yellow_ok and not turn_ok:
 			return false
 	# Anti-median-jam guard: don't enter a busy median lane unless its exit lane has room
@@ -1002,10 +1021,11 @@ func _enter_box(car, leftover: float) -> void:
 	car.movement = node.movement(car.from_arm, car.to_arm)
 	car.s = leftover
 	car.stopped = false
-	var was_waiting: bool = car.wait_time > 0.3
+	var effective_wait: float = maxf(car.wait_time, car.release_wait)
+	var was_waiting: bool = effective_wait > 0.3
 	if node.historic:
 		bonus_points += 1
-	if not car.urgent and car.wait_time > tuning.close_call_share * wait_limit(node.patience):
+	if not car.urgent and effective_wait > tuning.close_call_share * wait_limit(node.patience):
 		stats.close_calls += 1
 		_bump_combo(1)
 		var pts: int = 3 * combo
@@ -1021,6 +1041,7 @@ func _enter_box(car, leftover: float) -> void:
 			bonus_points += fpts
 			events.append({"type": "queue_flush", "at": node.pos, "count": node.green_phase_clears, "points": fpts, "combo": combo})
 	car.wait_time = 0.0
+	car.release_wait = 0.0
 	if node.control == Ctl.MERGE:
 		node.last_merged_arm = car.from_arm
 	node.box_cars.append(car)

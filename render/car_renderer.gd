@@ -128,8 +128,8 @@ func _draw_parking_one(ci: CanvasItem, p: Dictionary, clock: float, offset: Vect
 	var is_lot: bool = bool(p.get("is_lot", false))
 	var scale_k: float = lerpf(1.0, 0.68, e) if is_lot else lerpf(1.0, 0.80, t)
 	var fade: float = 1.0 if (is_lot or t < 0.72) else clampf(1.0 - (t - 0.72) / 0.28, 0.0, 1.0)
-	var len: float = float(p.length) * 0.96
-	var w: float = float(p.length) * 0.64
+	var len: float = float(p.length) * 0.94
+	var w: float = float(p.length) * 0.62
 	var hl := len / 2.0
 	var hw := w / 2.0
 
@@ -137,9 +137,9 @@ func _draw_parking_one(ci: CanvasItem, p: Dictionary, clock: float, offset: Vect
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 
 	# Ground shadow
-	var sh_off := Vector2(0.28, 0.42)
+	var sh_off := Vector2(0.20, 0.30)
 	ci.draw_set_transform_matrix(Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset + sh_off * ppu) * frame)
-	ci.draw_colored_polygon(_bevel(hl, hw, 0.38), Color(0, 0, 0, 0.24 * fade))
+	ci.draw_colored_polygon(_bevel(hl, hw, 0.38), Color(0, 0, 0, 0.16 * fade))
 
 	ci.draw_set_transform_matrix(base * frame)
 
@@ -265,9 +265,9 @@ func _draw_one(ci: CanvasItem, car, world, clock: float, offset: Vector2, ppu: f
 		if imp > 0.78:
 			pos += Vector2(0, -absf(sin(clock * 6.0 + car.id)) * 0.18)
 
-	# Chunky toy proportions strictly shorter than car_spacing so queued bumpers never overlap
-	var len: float = car.length * 0.96
-	var w: float = car.length * (0.56 if car.delivery else 0.64)
+	# Sleek flat vector proportions strictly shorter than car_spacing
+	var len: float = car.length * 0.94
+	var w: float = car.length * (0.54 if car.delivery else 0.60)
 	if car.urgent:
 		len *= 1.06
 		w *= 0.96
@@ -281,9 +281,9 @@ func _draw_one(ci: CanvasItem, car, world, clock: float, offset: Vector2, ppu: f
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 
 	# Ground shadow
-	var sh_off := Vector2(0.28, 0.42)
+	var sh_off := Vector2(0.20, 0.30)
 	ci.draw_set_transform_matrix(Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset + sh_off * ppu) * frame)
-	ci.draw_colored_polygon(_bevel(hl, hw, 0.38), Color(0, 0, 0, 0.25 * body_alpha))
+	ci.draw_colored_polygon(_bevel(hl, hw, 0.38), Color(0, 0, 0, 0.16 * body_alpha))
 
 	# Soft ambulance siren halo on asphalt
 	if car.urgent:
@@ -346,42 +346,37 @@ func _draw_one(ci: CanvasItem, car, world, clock: float, offset: Vector2, ppu: f
 
 
 func _draw_passenger_body(ci: CanvasItem, hl: float, hw: float, w: float, col: Color, is_fast: bool, is_convoy: bool, alpha: float = 1.0) -> void:
-	var dark := col.darkened(0.28)
-	dark.a = alpha
-	var roof := col.lightened(0.22)
+	var roof := col.lightened(0.20)
 	roof.a = alpha
-	ci.draw_colored_polygon(_bevel(hl, hw, 0.4), dark)
-	ci.draw_colored_polygon(_bevel(hl - 0.12, hw - 0.12, 0.36), col)
-	ci.draw_rect(Rect2(hl * 0.08, -hw + 0.28, hl * 0.44, w - 0.56), Color(0.16, 0.22, 0.3, alpha))
-	ci.draw_rect(Rect2(-hl * 0.58, -hw + 0.34, hl * 0.28, w - 0.68), Color(0.16, 0.22, 0.3, alpha))
-	ci.draw_rect(Rect2(-hl * 0.28, -hw + 0.24, hl * 0.38, w - 0.48), roof)
+	ci.draw_colored_polygon(_bevel(hl, hw, 0.38), col)
+	ci.draw_rect(Rect2(hl * 0.10, -hw + 0.24, hl * 0.42, w - 0.48), Color(0.16, 0.22, 0.30, 0.92 * alpha))
+	ci.draw_rect(Rect2(-hl * 0.56, -hw + 0.28, hl * 0.26, w - 0.56), Color(0.16, 0.22, 0.30, 0.92 * alpha))
+	ci.draw_rect(Rect2(-hl * 0.28, -hw + 0.20, hl * 0.38, w - 0.40), roof)
 	if is_fast:
-		ci.draw_rect(Rect2(-hl + 0.16, -0.18, hl * 1.85, 0.36), Color(1, 1, 1, 0.85 * alpha))
-		ci.draw_rect(Rect2(-hl + 0.04, -hw + 0.1, 0.26, w - 0.2), Color(INK.r, INK.g, INK.b, alpha))
+		ci.draw_rect(Rect2(-hl + 0.14, -0.15, hl * 1.85, 0.30), Color(1, 1, 1, 0.85 * alpha))
+		ci.draw_rect(Rect2(-hl + 0.04, -hw + 0.08, 0.22, w - 0.16), Color(INK.r, INK.g, INK.b, alpha))
 	if is_convoy:
-		ci.draw_circle(Vector2(hl * 0.62, 0.0), 0.32, Color(0.12, 0.14, 0.19, alpha))
-		ci.draw_circle(Vector2(hl * 0.62, 0.0), 0.18, Color(1.0, 0.85, 0.29, alpha))
+		ci.draw_circle(Vector2(hl * 0.62, 0.0), 0.28, Color(0.12, 0.14, 0.19, alpha))
+		ci.draw_circle(Vector2(hl * 0.62, 0.0), 0.16, Color(1.0, 0.85, 0.29, alpha))
 
 
 func _draw_truck_body(ci: CanvasItem, hl: float, hw: float, w: float) -> void:
 	var len := hl * 2.0
-	ci.draw_rect(Rect2(-hl, -hw, len * 0.68, w), Color("ece8dc"))
-	ci.draw_rect(Rect2(-hl, -hw, len * 0.68, w), Color("a8a292"), false, 0.16)
-	ci.draw_rect(Rect2(-hl + 0.28, -hw + 0.28, len * 0.46, w - 0.56), Color("f7f4ec"))
-	ci.draw_rect(Rect2(len * 0.2, -hw + 0.1, len * 0.3, w - 0.2), Color("c97b32"))
-	ci.draw_rect(Rect2(len * 0.35, -hw + 0.24, len * 0.1, w - 0.48), Color("9fd3ee"))
+	ci.draw_rect(Rect2(-hl, -hw, len * 0.68, w), Color("edeae0"))
+	ci.draw_rect(Rect2(-hl + 0.22, -hw + 0.22, len * 0.46, w - 0.44), Color("f8f6ef"))
+	ci.draw_rect(Rect2(len * 0.2, -hw + 0.08, len * 0.3, w - 0.16), Color("d18137"))
+	ci.draw_rect(Rect2(len * 0.35, -hw + 0.20, len * 0.1, w - 0.40), Color("9fd3ee"))
 
 
 func _draw_ambulance_body(ci: CanvasItem, hl: float, hw: float, w: float, clock: float) -> void:
 	var len := hl * 2.0
 	var flash: bool = fmod(clock, 0.32) < 0.16
-	ci.draw_colored_polygon(_bevel(hl, hw, 0.36), Color("d5dce4"))
-	ci.draw_colored_polygon(_bevel(hl - 0.1, hw - 0.1, 0.32), Color("fbfbfd"))
-	ci.draw_rect(Rect2(-0.2, -w * 0.28, 0.4, w * 0.56), Color("e53935"))
-	ci.draw_rect(Rect2(-w * 0.28, -0.2, w * 0.56, 0.4), Color("e53935"))
-	ci.draw_rect(Rect2(len * 0.28, -hw + 0.2, len * 0.14, w - 0.4), Color("5b8fa8"))
-	ci.draw_rect(Rect2(len * 0.15, -hw + 0.2, 0.32, hw - 0.24), Color("ff3030") if flash else Color("661515"))
-	ci.draw_rect(Rect2(len * 0.15, 0.04, 0.32, hw - 0.24), Color("2979ff") if not flash else Color("102a5c"))
+	ci.draw_colored_polygon(_bevel(hl, hw, 0.34), Color("fbfbfd"))
+	ci.draw_rect(Rect2(-0.18, -w * 0.26, 0.36, w * 0.52), Color("e53935"))
+	ci.draw_rect(Rect2(-w * 0.26, -0.18, w * 0.52, 0.36), Color("e53935"))
+	ci.draw_rect(Rect2(len * 0.28, -hw + 0.18, len * 0.14, w - 0.36), Color("5b8fa8"))
+	ci.draw_rect(Rect2(len * 0.15, -hw + 0.18, 0.28, hw - 0.20), Color("ff3030") if flash else Color("661515"))
+	ci.draw_rect(Rect2(len * 0.15, 0.02, 0.28, hw - 0.20), Color("2979ff") if not flash else Color("102a5c"))
 
 
 func _draw_mini_ring(ci: CanvasItem, c: Vector2, r: float, k: float, col: Color, clock: float) -> void:

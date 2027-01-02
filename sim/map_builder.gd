@@ -7,6 +7,7 @@ extends RefCounted
 
 const Geo = preload("res://sim/geo.gd")
 const Path = preload("res://sim/path.gd")
+const CityGrid = preload("res://sim/city_grid.gd")
 const RoadGeometry = preload("res://sim/road_geometry.gd")
 const Intersection = preload("res://sim/intersection.gd")
 const Lane = preload("res://sim/lane.gd")
@@ -80,7 +81,20 @@ static func build(map: Dictionary, tuning) -> Dictionary:
 
 		if r.has("b"):
 			b = by_name[str(r.b)]
-			if r.has("points"):
+			if r.has("waypoints"):
+				var arc_r: float = float(r.get("arc_radius", 5.8))
+				custom_path = RoadGeometry.make_grid_waypoints_path(r.waypoints, arc_r)
+				d = custom_path.pose(0.0).heading
+				d_end_out = -custom_path.pose(custom_path.length).heading
+			elif r.has("world_waypoints"):
+				var wpts_arr: Array = []
+				for wpt in r.world_waypoints:
+					wpts_arr.append(Vector2(float(wpt[0]), float(wpt[1])))
+				var w_arc_r: float = float(r.get("arc_radius", 5.8))
+				custom_path = CityGrid.build_arc_path(wpts_arr, w_arc_r, 0.65)
+				d = custom_path.pose(0.0).heading
+				d_end_out = -custom_path.pose(custom_path.length).heading
+			elif r.has("points"):
 				var pts_arr: Array = []
 				for pt in r.points:
 					pts_arr.append(Vector2(float(pt[0]), float(pt[1])))
@@ -431,7 +445,7 @@ static func validate(net: Dictionary) -> Array:
 			if n.is_free_fork():
 				min_ang = deg_to_rad(24.0)
 			elif aa.one_way != 0 or ab.one_way != 0:
-				min_ang = deg_to_rad(46.0)
+				min_ang = deg_to_rad(43.0)
 			if n.arms.size() > 1 and absf(aa.dir.angle_to(ab.dir)) < min_ang:
 				problems.append("intersection %s arms %d and %d are too close (%.1f deg)" % [n.name, i, (i + 1) % n.arms.size(), rad_to_deg(absf(aa.dir.angle_to(ab.dir)))])
 		if n.linked_partner != null:

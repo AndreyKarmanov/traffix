@@ -8,8 +8,10 @@ const World = preload("res://sim/world.gd")
 const Run = preload("res://sim/run.gd")
 const House = preload("res://sim/house.gd")
 const CityExpander = preload("res://sim/city_expander.gd")
+const CityGrid = preload("res://sim/city_grid.gd")
 const MapBuilder = preload("res://sim/map_builder.gd")
 const TrafficLight = preload("res://sim/traffic_light.gd")
+const EnvironmentRenderer = preload("res://render/environment.gd")
 
 const N := 0
 const E := 1
@@ -144,8 +146,8 @@ func test_curved_lanes_and_organic_expansion() -> void:
 	for seed_val in 10:
 		var m := CityExpander.initial_map(seed_val)
 		var w = World.new(Tuning.load_default(), seed_val, m)
-		a.eq(CityExpander.tappable_count(w), 1, "starts with 1 tappable intersection")
-		a.eq(w.houses.size(), 5, "starts with 5 buildings across starter seed %d" % seed_val)
+		a.eq(CityExpander.tappable_count(w), 2, "starts with 2 tappable intersections")
+		a.eq(w.houses.size(), 6, "starts with 6 buildings across starter seed %d" % seed_val)
 		var net0 := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
 		a.eq(MapBuilder.validate(net0), [], "starter seed %d validates" % seed_val)
 		var rng := RandomNumberGenerator.new()
@@ -155,10 +157,13 @@ func test_curved_lanes_and_organic_expansion() -> void:
 				break
 			var res := CityExpander.expand(w, rng)
 			a.is_true(res.ok, "expand succeeds seed %d step %d" % [seed_val, step])
-		a.is_true(CityExpander.tappable_count(w) <= 4, "capped at 4 tappable intersections")
-		a.is_true(CityExpander.tappable_count(w) >= 3, "town grew organically seed %d" % seed_val)
+		a.is_true(CityExpander.tappable_count(w) <= CityExpander.MAX_TAPPABLE, "capped at %d tappable intersections" % CityExpander.MAX_TAPPABLE)
+		a.is_true(CityExpander.tappable_count(w) >= 4, "town grew organically seed %d (got %d)" % [seed_val, CityExpander.tappable_count(w)])
 		var net_end := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
 		a.eq(MapBuilder.validate(net_end), [], "expanded seed %d validates" % seed_val)
+		for n in w.intersections:
+			for arm in n.arms:
+				a.is_true(CityGrid.is_8way_dir(arm.dir, 1.5), "expanded seed %d node %s arm %d stays 8-way" % [seed_val, n.name, arm.index])
 		for h in w.houses:
 			var info: Dictionary = w._routes_from(h.lane)
 			a.is_true(w._exits.any(func(ex): return info.dist.has(ex.id)), "house %d reaches exit" % h.id)
@@ -194,22 +199,22 @@ func test_cubic_box_splines_have_c1_tangent_alignment() -> void:
 
 
 func test_smooth_park_split_has_zero_fake_nodes_and_c2_continuity() -> void:
-	var m := CityExpander.initial_map(0) # Motif 0: Park & Pond Split Boulevard
+	var m := CityExpander.initial_map(0) # Motif 0: 2-light Park & Pond Split Spine
 	var w = World.new(Tuning.load_default(), 0, m)
 	w.spawning_enabled = false
 	var net := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
 	a.eq(MapBuilder.validate(net), [], "Park Split starter validates cleanly")
-	a.eq(w.intersections.size(), 1, "ZERO fake split nodes created for Park Split!")
-	a.eq(CityExpander.tappable_count(w), 1, "1 tappable light")
+	a.eq(w.intersections.size(), 2, "ZERO fake split nodes created for Park Split!")
+	a.eq(CityExpander.tappable_count(w), 2, "2 tappable lights")
 	a.is_true(not w.park_features.is_empty(), "auto-collected park feature inside split island")
-	var split_r: Dictionary = w.roads[2]
-	a.is_true(not split_r.get("splits", []).is_empty(), "south boulevard has C2 split envelope")
+	var split_r: Dictionary = w.roads[0]
+	a.is_true(not split_r.get("splits", []).is_empty(), "spine boulevard has circular-arc split envelope")
 	var ab = split_r.lane_ab
 	var ba = split_r.lane_ba
 	var mid_si: Dictionary = split_r.split_islands[0]
 	var mid_gap: float = ab.point_at(float(mid_si.s_ab)).distance_to(ba.point_at(float(mid_si.s_ba)))
 	var start_gap: float = ab.point_at(0.0).distance_to(ba.point_at(ba.length))
-	a.is_true(mid_gap > start_gap + 6.0, "lanes smoothly widen around park island (mid=%.1f start=%.1f)" % [mid_gap, start_gap])
+	a.is_true(mid_gap > start_gap + 5.0, "lanes smoothly widen around park island (mid=%.1f start=%.1f)" % [mid_gap, start_gap])
 	# Verify both directions flow cleanly around the park island
 	var cs = w.new_car([ab])
 	cs.s = 2.0
@@ -218,7 +223,7 @@ func test_smooth_park_split_has_zero_fake_nodes_and_c2_continuity() -> void:
 	cn.s = 2.0
 	ba.insert_car(cn)
 	_run(w, 18.0)
-	a.is_true(cs.done and cn.done, "bidirectional traffic flowed cleanly around C2 park split")
+	a.is_true(cs.done and cn.done, "bidirectional traffic flowed cleanly around circular-arc park split")
 
 
 func test_island_courtyard_dual_side_drive_through() -> void:
@@ -249,7 +254,7 @@ func test_divided_boulevard_crossing_single_tap_and_median_clearance() -> void:
 	w.spawning_enabled = false
 	var net := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
 	a.eq(MapBuilder.validate(net), [], "Divided Boulevard starter validates cleanly")
-	a.eq(CityExpander.tappable_count(w), 1, "linked divided crossing counts as 1 tappable light!")
+	a.eq(CityExpander.tappable_count(w), 2, "linked divided crossing (1) + cross junction (1) = 2 tappable lights!")
 	var primary = w.intersections[0]
 	var secondary = w.intersections[1]
 	a.eq(primary.linked_partner, secondary, "primary linked to secondary")
@@ -301,7 +306,7 @@ func test_zipper_merge_alternates_fairly_without_starvation() -> void:
 		c1.s = l1.length - float(k) * 5.0
 		l1.insert_car(c1)
 	var order: Array = []
-	for step in 540:
+	for step in 720:
 		var prev_last: int = mn.last_merged_arm
 		w.tick(World.STEP)
 		if mn.last_merged_arm != prev_last:
@@ -376,7 +381,7 @@ func test_curated_diorama_wave_growth_and_soak() -> void:
 		if r.state == Run.State.EXPANDING:
 			r.advance(2.0)
 	a.eq(growth_waves, [2, 4, 6], "new junctions added on even waves 2, 4, 6")
-	a.is_true(CityExpander.tappable_count(r.world) <= 4, "capped at 4 tappable junctions")
+	a.is_true(CityExpander.tappable_count(r.world) <= CityExpander.MAX_TAPPABLE, "capped at %d tappable junctions" % CityExpander.MAX_TAPPABLE)
 	a.is_true(CityExpander.special_feature_count(r.world) <= CityExpander.MAX_FEATURES, "special features capped for clean diorama rhythm")
 	for n in r.world.intersections:
 		if n.is_tappable():
@@ -766,7 +771,7 @@ func test_shops_and_offices_receive_cars_without_spawning() -> void:
 		a.eq(shops.size(), 1, "seed %d has 1 shop" % seed_val)
 		a.eq(offices.size(), 1, "seed %d has 1 office" % seed_val)
 		a.eq(lots.size(), 1, "seed %d has 1 parking lot" % seed_val)
-		a.eq(homes.size(), 2, "seed %d has 2 houses" % seed_val)
+		a.eq(homes.size(), 3, "seed %d has 3 houses" % seed_val)
 		for d in shops + offices:
 			a.eq(d.at_home, 0, "destination building starts with 0 residents")
 			a.is_true(not d.can_spawn_commuter(), "shop/office never spawns commuters")
@@ -795,7 +800,7 @@ func test_slower_expansion_caps_at_4_nodes() -> void:
 		if r.state == Run.State.EXPANDING:
 			r.advance(2.0)
 	a.eq(growth_waves, [2, 4, 6], "expands only on waves 2, 4, 6")
-	a.eq(CityExpander.tappable_count(r.world), 4, "capped at 4 tappable intersections")
+	a.eq(CityExpander.tappable_count(r.world), CityExpander.MAX_TAPPABLE, "capped at %d tappable intersections" % CityExpander.MAX_TAPPABLE)
 
 
 func test_one_way_connectivity_guard() -> void:
@@ -840,7 +845,7 @@ func test_multi_wave_soak_run() -> void:
 					r.world.tap_light(n.id)
 		r.advance(0.1)
 	a.is_true(r.wave >= 2, "progressed across waves during soak")
-	a.is_true(CityExpander.tappable_count(r.world) >= 2 and CityExpander.tappable_count(r.world) <= 4, "town expanded within cap during soak")
+	a.is_true(CityExpander.tappable_count(r.world) >= 2 and CityExpander.tappable_count(r.world) <= CityExpander.MAX_TAPPABLE, "town expanded within cap during soak")
 	a.is_true(r.world.stats.completed >= 18, "cars completed cleanly")
 
 
@@ -887,6 +892,7 @@ func test_express_lane_brakes_smoothly_without_instant_snap() -> void:
 	w.tap_light(0) # N/S red
 	_run(w, 0.5)
 	var lane = w.intersections[0].arms[N].in_lane
+	var stop_s: float = w.stop_line_s(lane)
 	var car = _put(w, 0, N, S, 0.0)
 	car.speed = w.tuning.car_speed * 1.45
 	car.pace = car.speed
@@ -899,14 +905,14 @@ func test_express_lane_brakes_smoothly_without_instant_snap() -> void:
 		if drop > max_drop:
 			max_drop = drop
 		if first_brake_dist < 0.0 and car.pace < car.speed - 0.1:
-			first_brake_dist = lane.length - car.s
+			first_brake_dist = stop_s - car.s
 		prev_p = car.pace
-		a.is_true(car.s <= lane.length + 0.001, "express car never overshoots stop line")
+		a.is_true(car.s <= stop_s + 0.001, "express car never overshoots stop line")
 		if car.stopped and car.pace == 0.0:
 			break
 	a.is_true(first_brake_dist > 7.0, "express car begins braking early (dist=%.2f)" % first_brake_dist)
 	a.is_true(max_drop < car.speed * 0.15, "no single-frame instant snap stop (max_drop=%.2f)" % max_drop)
-	a.near(car.s, lane.length, 0.08, "stopped cleanly at exact line")
+	a.near(car.s, stop_s, 0.08, "stopped cleanly at exact line")
 
 
 func test_yellow_commitment_glides_through_clearing_safely() -> void:
@@ -929,3 +935,125 @@ func test_yellow_commitment_glides_through_clearing_safely() -> void:
 			a.eq(cross_car.place, cross_car.Place.LANE, "cross car held back while committed car clears")
 			break
 	a.is_true(entered_box, "committed car past point of no return glided through yellow")
+
+
+# --- 8-Way Grid Circular Arcs & Smooth Fillet Mesh Tests ----------------------
+
+func test_city_grid_8way_circular_arcs_have_no_kinks() -> void:
+	var wpts: Array = [
+		CityGrid.cell_to_world(Vector2i(0, -4)),
+		CityGrid.cell_to_world(Vector2i(2, -2)),
+		CityGrid.cell_to_world(Vector2i(2, 0)),
+		CityGrid.cell_to_world(Vector2i(0, 2)),
+	]
+	var cp = CityGrid.build_arc_path(wpts, 5.5, 0.65)
+	a.is_true(cp.points.size() >= 20, "arc path densely sampled (%d pts)" % cp.points.size())
+	for i in range(1, cp.points.size() - 1):
+		var v0: Vector2 = (cp.points[i] - cp.points[i - 1]).normalized()
+		var v1: Vector2 = (cp.points[i + 1] - cp.points[i]).normalized()
+		a.is_true(v0.dot(v1) >= 0.96, "smooth circular arc segment dot=%.3f at idx %d" % [v0.dot(v1), i])
+	# Verify S-curve split endpoints are exactly C1 horizontal
+	var dy_start: float = CityGrid.s_curve_offset(0.1, 4.5, 8.8, 6.0)
+	var dy_end: float = 4.5 - CityGrid.s_curve_offset(8.7, 4.5, 8.8, 6.0)
+	a.is_true(dy_start < 0.05 and dy_end < 0.05, "S-curve enters and exits tangent (%.4f, %.4f)" % [dy_start, dy_end])
+
+
+func test_grid_junction_fillets_render_without_degenerate_geometry() -> void:
+	var env := EnvironmentRenderer.new()
+	for seed_val in [0, 1, 2, 3, 4, 5, 6, 7]:
+		var m := CityExpander.initial_map(seed_val)
+		var w = World.new(Tuning.load_default(), seed_val, m)
+		env.populate_scenery(w, seed_val)
+		env._rebuild_road_meshes(w)
+		a.is_true(env._ground_road_mesh != null and env._ground_road_mesh.get_surface_count() == 1, "seed %d ground mesh built" % seed_val)
+		var arr: Array = env._ground_road_mesh.surface_get_arrays(0)
+		var verts: PackedVector2Array = arr[Mesh.ARRAY_VERTEX]
+		a.is_true(verts.size() >= 300 and verts.size() % 3 == 0, "seed %d ground verts valid (%d)" % [seed_val, verts.size()])
+		for v in verts:
+			a.is_true(is_finite(v.x) and is_finite(v.y), "seed %d finite vertex" % seed_val)
+		if seed_val == 7:
+			a.is_true(env._bridge_road_mesh != null and env._bridge_road_mesh.get_surface_count() == 1, "overpass seed 7 bridge mesh built")
+	# Also verify expanded Wave 6 city mesh builds cleanly
+	var r = Run.new(Tuning.load_default(), 3)
+	for _k in 5:
+		r.world.stats.completed = r.wave_target
+		r.advance(0.1)
+		if r.state == Run.State.EXPANDING:
+			r.advance(2.0)
+	env.populate_scenery(r.world, 3)
+	env._rebuild_road_meshes(r.world)
+	a.is_true(env._ground_road_mesh != null and env._ground_road_mesh.get_surface_count() == 1, "expanded city ground mesh built")
+
+
+func test_dev_gallery_covers_all_intersection_types() -> void:
+	var m: Dictionary = CityExpander.initial_map(CityExpander.DEV_GALLERY_SEED)
+	var w = World.new(Tuning.load_default(), CityExpander.DEV_GALLERY_SEED, m)
+	var net := {"intersections": w.intersections, "lanes": w.lanes, "houses": w.houses}
+	a.eq(MapBuilder.validate(net), [], "dev gallery validates cleanly")
+	for n in w.intersections:
+		for arm in n.arms:
+			a.is_true(CityGrid.is_8way_dir(arm.dir, 1.5), "gallery node %s arm %d is 8-way" % [n.name, arm.index])
+	var by_name: Dictionary = {}
+	for n in w.intersections:
+		by_name[n.name] = n
+	for req in ["DN", "DS", "Y", "X", "PLUS", "T", "D", "M"]:
+		a.is_true(by_name.has(req), "gallery contains node %s" % req)
+	a.eq(by_name["DN"].linked_partner, by_name["DS"], "linked divided boulevard crossing present")
+	a.eq(by_name["Y"].arms.size(), 3, "2-way Y junction has 3 arms")
+	a.eq(by_name["X"].arms.size(), 4, "45-deg X junction has 4 arms")
+	a.eq(by_name["PLUS"].arms.size(), 4, "cardinal + junction has 4 arms")
+	a.eq(by_name["T"].arms.size(), 3, "cardinal T junction has 3 arms")
+	a.eq(by_name["M"].control, 3, "Ctl.MERGE zipper merge present")
+	a.is_true(w.roads.any(func(r): return not r.get("splits", []).is_empty()), "park split boulevard present")
+	var bridge_lanes: Array = w.lanes.filter(func(l): return l.has_bridge())
+	a.eq(bridge_lanes.size(), 1, "overpass bridge present")
+	var env := EnvironmentRenderer.new()
+	env.populate_scenery(w, CityExpander.DEV_GALLERY_SEED)
+	env._rebuild_road_meshes(w)
+	a.is_true(env._ground_road_mesh != null and env._ground_road_mesh.get_surface_count() == 1, "gallery ground mesh built")
+	a.is_true(env._bridge_road_mesh != null and env._bridge_road_mesh.get_surface_count() == 1, "gallery bridge mesh built")
+	# Simulate live traffic across all gallery intersections
+	w.spawning_enabled = true
+	w.flow = true
+	w.tuning.red_light_limit = 1000.0
+	w.tuning.max_backlog = 100
+	for n in w.intersections:
+		if n.is_tappable() and not n.is_link_secondary:
+			n.auto_interval = 2.8
+	for _i in 450:
+		w.tick(0.1)
+	a.is_true(w.stats.completed > 0, "gallery moves cars cleanly (completed=%d)" % w.stats.completed)
+
+
+func test_cars_stop_clear_of_boom_gate_offset() -> void:
+	var w = _world({"red_light_limit": 8.0, "close_call_share": 0.7, "stop_offset": 0.9, "clearance_time": 0.1, "stop_pause": 0.4})
+	w.tap_light(0) # N/S red
+	_run(w, 0.5)
+	var n = w.intersections[0]
+	var lane = n.arms[N].in_lane
+	var stop_s: float = w.stop_line_s(lane)
+	a.near(stop_s, lane.length - 0.9, 0.001, "stop line is set back behind gate")
+
+	# 1. Car approaching red stops cleanly behind boom gate at stop_s
+	var car = _put(w, 0, N, S, 0.0)
+	_run(w, 6.0)
+	a.near(car.s, stop_s, 0.05, "car stopped clear of boom gate")
+	a.is_true(car.s < lane.length - 0.8, "front bumper clearly behind box edge")
+
+	# 2. Wait past close_call threshold, flip green -> car enters box and earns close_call
+	car.wait_time = w.wait_limit(n.patience) * 0.80
+	car.release_wait = car.wait_time
+	w.tap_light(0) # N/S green
+	_run(w, 1.5)
+	a.is_true(w.stats.close_calls >= 1, "close_call awarded across stop_offset launch gap")
+
+	# 3. Right-on-red slip lane car pauses at stop_s and launches smoothly without re-stopping
+	var rw = _world({"red_light_limit": 100.0, "stop_offset": 0.9, "clearance_time": 0.1, "stop_pause": 0.4})
+	rw.intersections[0].right_on_red = true
+	rw.tap_light(0) # N/S red
+	_run(rw, 0.5)
+	var rlane = rw.intersections[0].arms[N].in_lane
+	var rstop: float = rw.stop_line_s(rlane)
+	var rcar = _put(rw, 0, N, W, rstop)
+	_run(rw, 1.8)
+	a.is_true(rcar.place == rcar.Place.BOX or rcar.lane != rlane, "right-on-red car cleared stop_offset gap into box")

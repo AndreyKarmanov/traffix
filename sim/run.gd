@@ -13,7 +13,7 @@ const CARDS_PATH := "res://data/cards.json"
 const CURSES_PATH := "res://data/curses.json"
 const RUN_PATH := "res://data/run.json"
 const EXPAND_DURATION := 1.15
-const BASE_WAVE_TARGET := 18
+const BASE_WAVE_TARGET := 14
 
 var world
 var rng := RandomNumberGenerator.new()
@@ -251,11 +251,14 @@ func _find_pickup_spot() -> Vector2:
 		if _pickup_spot_clear(cand):
 			return cand
 	# Fallback well inside the town meadow near the first intersection
-	for ang_deg in [45.0, -45.0, 135.0, -135.0, 20.0, 160.0]:
-		var fallback: Vector2 = seed_pos + Vector2.from_angle(deg_to_rad(ang_deg)) * 13.0
-		if _pickup_spot_clear(fallback):
-			return fallback
-	return seed_pos + Vector2(12.0, -12.0)
+	var center: Vector2 = bounds.get_center()
+	for r_probe in [12.0, 16.0, 20.0, 24.0]:
+		for k in 12:
+			var ang: float = TAU * float(k) / 12.0
+			var fallback: Vector2 = center + Vector2.from_angle(ang) * float(r_probe)
+			if _pickup_spot_clear(fallback):
+				return fallback
+	return center + Vector2(18.0, -18.0)
 
 
 func _pickup_spot_clear(p: Vector2) -> bool:

@@ -7,6 +7,7 @@ var car_speed := 6.0
 var car_length := 3.4
 var car_spacing := 5.2 # min distance between car fronts in one lane
 var box_size := 6.0 # intersection box width; roads are this wide, lanes half
+var stop_offset := 0.90 # distance before intersection box edge where cars stop behind a light/gate
 var accel := 14.0 # speed units per second a car gains pulling away
 var decel := 20.0 # speed units per second squared for smooth kinematic braking
 var patience_decay := 0.4 # share of red_light_limit lost by the late game
@@ -65,7 +66,7 @@ var car_types: Array = [{"id": "car", "weight": 1, "speed": 1.0, "length": 1.0}]
 
 ## Distance from a road's centre line to a house centre.
 func house_offset() -> float:
-	return box_size / 4.0 + 3.9
+	return box_size / 4.0 + 3.4
 
 
 static func from_dict(d: Dictionary):

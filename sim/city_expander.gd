@@ -1,33 +1,37 @@
 extends RefCounted
-## Unified Lane-First "Split & Snap" procedural town generator and Curated
-## Diorama wave expander for Traffix v2.5.
+## Unified 8-Way Grid Procedural City Generator & Wave Expander for Traffix.
 ##
-## Every seed opens with 1 tappable light and 1 signature pathway motif:
-##   Motif 0 — Park & Pond Split Boulevard (C2 smooth split, zero fake nodes)
-##   Motif 1 — Island Courtyard Boulevard (dual-side drive-through P-lot/shop)
-##   Motif 2 — Divided Boulevard Crossing (1 linked light, outer heads only)
-##   Motif 3 — Free-Flow Bypass / Overpass Starter (zipper merge + optional bridge)
+## Every seed opens with 2 tappable intersections and 6 grid-aligned buildings
+## (3 Houses, 1 Shop, 1 Office, 1 Parking Lot) on exact 45-degree canonical grid
+## vectors:
+##   Motif 0 — Park Split Spine (circular-arc 45 deg split, orthogonal or diagonal)
+##   Motif 1 — Island Courtyard Avenue (dual-side drive-through P-lot island)
+##   Motif 2 — Divided Boulevard + Cross Junction (linked 1-tap pair + 2nd light)
+##   Motif 3 — 45 deg Bypass / Elevated 90 deg Overpass Corridor
 ##
-## Even waves (2, 4, 6) grow a new staggered junction inside the portrait spine
-## (up to MAX_TAPPABLE = 4). Odd waves (3, 5, 7) weave a zero-extra-light pathway
-## (bypass ramp, overpass bridge, park split, or island courtyard) while keeping
-## total special features <= MAX_FEATURES for clean miniature readability.
+## Even waves (2, 4, 6) expand onto an unoccupied 8-way grid cell inside the
+## portrait corridor (2 -> 3 -> 4 -> 5 tappable lights). Odd waves (3, 5, 7)
+## weave a zero-extra-light 8-way bypass, overpass bridge, park split, or
+## island courtyard.
 
 const Intersection = preload("res://sim/intersection.gd")
 const MapBuilder = preload("res://sim/map_builder.gd")
 const RoadGeometry = preload("res://sim/road_geometry.gd")
+const CityGrid = preload("res://sim/city_grid.gd")
 const Path = preload("res://sim/path.gd")
 const Lane = preload("res://sim/lane.gd")
 const House = preload("res://sim/house.gd")
 const Geo = preload("res://sim/geo.gd")
 
-const MAX_TAPPABLE := 4
+const MAX_TAPPABLE := 5
 const MAX_FEATURES := 4
+const DEV_GALLERY_SEED := -1
+const CELL := CityGrid.CELL
 const OFFSCREEN_TAIL := 42.0
-const EXPAND_X_LIMIT := 24.0
-const EXPAND_Y_LIMIT := 102.0
-const MIN_ARM_ANGLE := deg_to_rad(65.0)
-const DIVIDED_HALF_W := 7.4 # center-to-center half-width (total 14.8 -> median_bridge len ~8.4)
+const EXPAND_X_LIMIT := 22.0
+const EXPAND_Y_LIMIT := 72.0
+const MIN_TWO_WAY_ARM_ANGLE := deg_to_rad(85.0)
+const DIVIDED_HALF_W := 7.0 # 1.0 * CELL -> parallel carriageways 2 cells (14u) apart
 
 
 static func tappable_count(world) -> int:
@@ -58,10 +62,12 @@ static func special_feature_count(world) -> int:
 
 
 static func initial_map(seed_value: int = 1) -> Dictionary:
+	if seed_value == DEV_GALLERY_SEED:
+		return dev_gallery_map()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value * 7919 + 101
 	var motif: int = posmod(seed_value, 4)
-	var lot_cap: int = 3 + posmod(seed_value, 3) # variable 3..5 stalls
+	var lot_cap: int = 3 + posmod(seed_value, 3) # 3..5 stalls
 	match motif:
 		0:
 			return _build_park_split_starter(seed_value, rng, lot_cap)
@@ -73,131 +79,370 @@ static func initial_map(seed_value: int = 1) -> Dictionary:
 			return _build_bypass_starter(seed_value, rng, lot_cap)
 
 
+static func _c(gx: int, gy: int) -> Array:
+	return [float(gx) * CELL, float(gy) * CELL]
+
+
+## Developer seed (DEV_GALLERY_SEED = -1, hotkey G) displaying every 8-way
+## intersection archetype in one connected playable portrait map:
+##   Divided Blvd Crossing, Park Split, 2-way Y (135/90/135), 45-deg X,
+##   Cardinal +, Cardinal T, 45-deg 1-way Diverge & Zipper Merge, and 90-deg Overpass.
+static func dev_gallery_map() -> Dictionary:
+	return {
+		"name": "Dev Intersection Gallery",
+		"nodes": [
+			{"id": "DN", "pos": _c(0, -9), "linked_to": "DS", "link_role": "primary"},
+			{"id": "DS", "pos": _c(0, -7), "linked_to": "DN", "link_role": "secondary"},
+			{"id": "Y", "pos": _c(0, -1)},
+			{"id": "X", "pos": _c(-3, 2)},
+			{"id": "PLUS", "pos": _c(-2, 6)},
+			{"id": "T", "pos": _c(2, 6)},
+			{"id": "D", "pos": _c(0, 9)},
+			{"id": "M", "pos": _c(3, 12), "control": "merge"},
+		],
+		"roads": [
+			{"a": "DN", "b": "DS", "median_bridge": true}, # 0: median connector
+			{"a": "DN", "angle": -90.0, "length": 20.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 1: N stub
+			{"a": "DN", "angle": 0.0, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 2
+			{"a": "DN", "angle": 180.0, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 3
+			{"a": "DS", "angle": 180.0, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 4
+			{"a": "DS", "angle": 0.0, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 5
+			{
+				"a": "DS", "b": "Y",
+				"splits": [{
+					"s0": 6.2,
+					"s1": 6.0 * CELL - 6.2,
+					"ramp": 8.6,
+					"left": 4.0,
+					"right": 4.0,
+					"arc_radius": 5.8,
+					"kind": "park",
+					"style": "pond",
+				}],
+			}, # 6: Park & Pond Split Boulevard
+			{"a": "Y", "b": "X"}, # 7: exact 45-deg SW diagonal
+			{"a": "Y", "b": "T", "waypoints": [[0, -1], [2, 1], [2, 6]], "arc_radius": 5.5}, # 8: leaves Y at exact SE -> curves to S -> enters T's N arm
+			{"a": "X", "angle": -135.0, "length": 22.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 9: NW stub
+			{"a": "X", "angle": 135.0, "length": 22.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 10: SW stub
+			{"a": "X", "b": "PLUS", "waypoints": [[-3, 2], [-2, 3], [-2, 6]], "arc_radius": 5.5}, # 11: leaves X at SE -> curves to S -> enters PLUS's N arm
+			{"a": "PLUS", "b": "T"}, # 12: horizontal E link
+			{"a": "PLUS", "angle": 180.0, "length": 22.0, "bend": -45.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 13: W stub bending SW parallel to X's SW arm!
+			{"a": "PLUS", "angle": 90.0, "length": 42.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 14: S stub under overpass
+			{"a": "T", "angle": 0.0, "length": 22.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 15: E stub
+			{
+				"a": "D", "angle": 180.0, "length": 35.0, "bend": 0.0, "wave": 0.0,
+				"offscreen_tail": OFFSCREEN_TAIL,
+				"one_way": true, "entry_only": true, "divided_part": true,
+				"bridge_spans": [{"s0": 58.0, "s1": 68.0}],
+			}, # 16: 1-way highway overpass crossing PLUS's S street at (-14, 63)
+			{"a": "D", "b": "M", "one_way": true, "waypoints": [[0, 9], [3, 9], [3, 12]], "arc_radius": 5.5}, # 17: outer 90-deg leg
+			{"a": "D", "b": "M", "one_way": true}, # 18: exact 45-deg SE diagonal bypass leg
+			{"a": "M", "angle": 90.0, "length": 20.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 19: S exit
+		],
+		"houses": [
+			{"road": 1, "lane": "ba", "from_a": 11.0, "residents": 20, "kind": "house"},
+			{"road": 3, "lane": "ab", "from_a": 12.5, "residents": 0, "kind": "office"},
+			{"road": 5, "lane": "ab", "from_a": 12.5, "residents": 0, "kind": "parking_lot", "capacity": 4},
+			{"road": 12, "lane": "ab", "from_a": 14.0, "residents": 0, "kind": "shop"},
+			{"road": 13, "lane": "ba", "from_a": 11.5, "residents": 20, "kind": "house"},
+			{"road": 15, "lane": "ab", "from_a": 11.5, "residents": 20, "kind": "house"},
+		],
+		"park_features": [
+			{"pos": [-14.0, -56.0], "dir": [1.0, 0.0], "rx": 2.2, "ry": 4.8, "style": "grove"},
+			{"pos": [14.0, -56.0], "dir": [1.0, 0.0], "rx": 2.2, "ry": 4.8, "style": "plaza"},
+		],
+	}
+
+
 static func _build_park_split_starter(seed_value: int, rng: RandomNumberGenerator, lot_cap: int) -> Dictionary:
-	var jitter_e: float = rng.randf_range(-10.0, 10.0)
-	var jitter_w: float = rng.randf_range(-10.0, 10.0)
-	var wave_s: float = rng.randf_range(2.8, 4.4) * (1.0 if rng.randf() < 0.5 else -1.0)
-	var bend_n: float = rng.randf_range(8.0, 15.0) * (1.0 if rng.randf() < 0.5 else -1.0)
-	var bend_e: float = rng.randf_range(10.0, 17.0) * (1.0 if rng.randf() < 0.5 else -1.0)
-	var bend_w: float = -bend_e
-	var is_asym: bool = rng.randf() < 0.42
-	var split_left: float = rng.randf_range(1.2, 2.2) if is_asym else rng.randf_range(4.8, 5.8)
-	var split_right: float = rng.randf_range(7.2, 8.6) if is_asym else split_left
 	var styles: Array = ["pond", "grove", "plaza"]
 	var style: String = str(styles[posmod(seed_value / 4, styles.size())])
-	var south_angle: float = 90.0 + rng.randf_range(-4.0, 4.0)
-	var north_angle: float = -90.0 + rng.randf_range(-6.0, 6.0)
+	var use_diag: bool = posmod(seed_value / 4, 2) == 1
+	var mirror_x: float = -1.0 if posmod(seed_value / 8, 2) == 1 else 1.0
+	var flip_b: bool = rng.randf() < 0.5
+	var sp_l: float = rng.randf_range(3.6, 4.6)
+	var sp_r: float = sp_l if rng.randf() < 0.6 else rng.randf_range(3.4, 4.8)
+
+	if use_diag:
+		var ax: int = -2 * int(mirror_x)
+		var ay: int = -2
+		var bx: int = 2 * int(mirror_x)
+		var by: int = 2
+		var conn_len: float = Vector2(float(ax), float(ay)).distance_to(Vector2(float(bx), float(by))) * CELL
+		var ang_ab: float = 45.0 if mirror_x > 0.0 else 135.0
+		var ang_nw: float = -135.0 if mirror_x > 0.0 else -45.0
+		var ang_ne: float = -45.0 if mirror_x > 0.0 else -135.0
+		var ang_sw: float = 135.0 if mirror_x > 0.0 else 45.0
+		return {
+			"name": "Diag Park Split %d" % seed_value,
+			"nodes": [
+				{"id": "A", "pos": _c(ax, ay)},
+				{"id": "B", "pos": _c(bx, by)},
+			],
+			"roads": [
+				{
+					"a": "A", "b": "B",
+					"splits": [{
+						"s0": 6.2,
+						"s1": conn_len - 6.2,
+						"ramp": 8.6,
+						"left": sp_l,
+						"right": sp_r,
+						"arc_radius": 5.8,
+						"kind": "park",
+						"style": style,
+					}],
+				}, # 0: 45-degree diagonal split parkway
+				{"a": "A", "angle": ang_nw, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 1
+				{"a": "A", "angle": ang_ne, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 2
+				{"a": "A", "angle": ang_sw, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 3
+				{"a": "B", "angle": ang_ab, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 4
+				{"a": "B", "angle": ang_ne, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 5
+				{"a": "B", "angle": ang_sw, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 6
+			],
+			"houses": [
+				{"road": 1, "lane": "ba", "from_a": 11.5, "residents": 20, "kind": "house"},
+				{"road": 2, "lane": "ba", "from_a": 11.5, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
+				{"road": 3, "lane": "ba", "from_a": 11.5, "residents": 0, "kind": "office"},
+				{"road": 4, "lane": "ab", "from_a": 13.0, "residents": 20, "kind": "house"},
+				{"road": 5, "lane": "ab", "from_a": 12.0, "residents": 0, "kind": "shop"},
+				{"road": 6, "lane": "ba", "from_a": 12.0, "residents": 20, "kind": "house"},
+			],
+		}
+
+	var bend_a_e: float = -45.0 if flip_b else 0.0
+	var bend_a_w: float = 45.0 if flip_b else 0.0
+	var bend_b_e: float = 45.0 if not flip_b else 0.0
+	var bend_b_w: float = -45.0 if not flip_b else 0.0
+	var bend_n: float = 45.0 * mirror_x if rng.randf() < 0.5 else 0.0
+	var bend_s: float = -45.0 * mirror_x if rng.randf() < 0.5 else 0.0
 	return {
 		"name": "Park Split %d" % seed_value,
-		"nodes": [{"id": "A", "pos": [0.0, -16.0]}],
+		"nodes": [
+			{"id": "A", "pos": _c(0, -3)},
+			{"id": "B", "pos": _c(0, 3)},
+		],
 		"roads": [
-			{"a": "A", "angle": north_angle, "length": 38.0, "bend": bend_n, "wave": wave_s, "offscreen_tail": OFFSCREEN_TAIL}, # 0: N stub
-			{"a": "A", "angle": jitter_e, "length": 34.0, "bend": bend_e, "wave": -2.8, "offscreen_tail": OFFSCREEN_TAIL}, # 1: E stub
-			{ # 2: S boulevard with smooth C2 park split (zero fake nodes!)
-				"a": "A", "angle": south_angle, "length": 54.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL,
+			{
+				"a": "A", "b": "B",
 				"splits": [{
-					"s0": 8.0,
-					"s1": 41.0,
-					"ramp": 10.5,
-					"left": split_left,
-					"right": split_right,
+					"s0": 6.2,
+					"s1": 6.0 * CELL - 6.2,
+					"ramp": 8.8,
+					"left": sp_l,
+					"right": sp_r,
+					"arc_radius": 6.0,
 					"kind": "park",
 					"style": style,
 				}],
-			},
-			{"a": "A", "angle": 180.0 + jitter_w, "length": 34.0, "bend": bend_w, "wave": 2.8, "offscreen_tail": OFFSCREEN_TAIL}, # 3: W stub
+			}, # 0: vertical split parkway
+			{"a": "A", "angle": -90.0, "length": 26.0, "bend": bend_n, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 1: N
+			{"a": "A", "angle": 0.0, "length": 28.0, "bend": bend_a_e, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 2: AE
+			{"a": "A", "angle": 180.0, "length": 28.0, "bend": bend_a_w, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 3: AW
+			{"a": "B", "angle": 90.0, "length": 26.0, "bend": bend_s, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 4: S
+			{"a": "B", "angle": 0.0, "length": 28.0, "bend": bend_b_e, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 5: BE
+			{"a": "B", "angle": 180.0, "length": 28.0, "bend": bend_b_w, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 6: BW
 		],
 		"houses": [
-			{"road": 0, "lane": "ba", "from_a": 13.5, "residents": 20, "kind": "house"},
-			{"road": 0, "lane": "ab", "from_a": 24.5, "residents": 0, "kind": "shop"},
-			{"road": 1, "lane": "ba", "from_a": 14.5, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
-			{"road": 2, "lane": "ab", "from_a": 49.0, "residents": 20, "kind": "house"},
-			{"road": 3, "lane": "ba", "from_a": 14.5, "residents": 0, "kind": "office"},
+			{"road": 1, "lane": "ba", "from_a": 11.5, "residents": 20, "kind": "house"},
+			{"road": 2, "lane": "ba", "from_a": 12.0, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
+			{"road": 3, "lane": "ba", "from_a": 12.0, "residents": 0, "kind": "office"},
+			{"road": 4, "lane": "ab", "from_a": 13.0, "residents": 20, "kind": "house"},
+			{"road": 5, "lane": "ab", "from_a": 12.0, "residents": 0, "kind": "shop"},
+			{"road": 6, "lane": "ba", "from_a": 12.0, "residents": 20, "kind": "house"},
 		],
 	}
 
 
 static func _build_island_courtyard_starter(seed_value: int, rng: RandomNumberGenerator, lot_cap: int) -> Dictionary:
-	var jitter_e: float = rng.randf_range(-9.0, 9.0)
-	var jitter_w: float = rng.randf_range(-9.0, 9.0)
-	var bend_n: float = rng.randf_range(8.0, 14.0) * (1.0 if rng.randf() < 0.5 else -1.0)
-	var wave_n: float = rng.randf_range(2.6, 4.2) * (1.0 if rng.randf() < 0.5 else -1.0)
 	var courtyard_cap: int = clampi(lot_cap, 3, 4)
+	var use_diag: bool = posmod(seed_value / 4, 2) == 1
+	var mirror_x: float = -1.0 if posmod(seed_value / 8, 2) == 1 else 1.0
+
+	if use_diag:
+		var ax: int = -2 * int(mirror_x)
+		var ay: int = -2
+		var bx: int = 2 * int(mirror_x)
+		var by: int = 2
+		var conn_len: float = Vector2(float(ax), float(ay)).distance_to(Vector2(float(bx), float(by))) * CELL
+		var ang_ab: float = 45.0 if mirror_x > 0.0 else 135.0
+		var ang_nw: float = -135.0 if mirror_x > 0.0 else -45.0
+		var ang_ne: float = -45.0 if mirror_x > 0.0 else -135.0
+		var ang_sw: float = 135.0 if mirror_x > 0.0 else 45.0
+		return {
+			"name": "Diag Courtyard %d" % seed_value,
+			"nodes": [
+				{"id": "A", "pos": _c(ax, ay)},
+				{"id": "B", "pos": _c(bx, by)},
+			],
+			"roads": [
+				{
+					"a": "A", "b": "B",
+					"splits": [{
+						"s0": 5.6,
+						"s1": conn_len - 5.6,
+						"ramp": 8.4,
+						"left": 4.7,
+						"right": 4.7,
+						"arc_radius": 5.4,
+						"kind": "courtyard",
+						"style": "courtyard",
+					}],
+				}, # 0: 45-deg island courtyard spine
+				{"a": "A", "angle": ang_nw, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 1
+				{"a": "A", "angle": ang_ne, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 2
+				{"a": "A", "angle": ang_sw, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 3
+				{"a": "B", "angle": ang_ab, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 4
+				{"a": "B", "angle": ang_ne, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 5
+				{"a": "B", "angle": ang_sw, "length": 26.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 6
+			],
+			"houses": [
+				{"road": 1, "lane": "ba", "from_a": 11.5, "residents": 20, "kind": "house"},
+				{"road": 2, "lane": "ab", "from_a": 12.0, "residents": 0, "kind": "shop"},
+				{
+					"is_island": true,
+					"use_split_island": 0,
+					"home_road": 0,
+					"home_lane": "ab",
+					"exit_road": 0,
+					"exit_lane": "ba",
+					"kind": "parking_lot",
+					"capacity": courtyard_cap,
+					"residents": 0,
+				},
+				{"road": 3, "lane": "ba", "from_a": 11.5, "residents": 0, "kind": "office"},
+				{"road": 4, "lane": "ab", "from_a": 13.0, "residents": 20, "kind": "house"},
+				{"road": 6, "lane": "ba", "from_a": 12.0, "residents": 20, "kind": "house"},
+			],
+		}
+
+	var bend_n: float = 45.0 * mirror_x if rng.randf() < 0.5 else 0.0
+	var bend_s: float = -45.0 * mirror_x if rng.randf() < 0.5 else 0.0
 	return {
 		"name": "Courtyard %d" % seed_value,
-		"nodes": [{"id": "A", "pos": [0.0, -18.0]}],
+		"nodes": [
+			{"id": "A", "pos": _c(0, -3)},
+			{"id": "B", "pos": _c(0, 3)},
+		],
 		"roads": [
-			{"a": "A", "angle": -90.0 + rng.randf_range(-5.0, 5.0), "length": 38.0, "bend": bend_n, "wave": wave_n, "offscreen_tail": OFFSCREEN_TAIL}, # 0: N
-			{"a": "A", "angle": jitter_e, "length": 34.0, "bend": -13.0, "wave": -2.8, "offscreen_tail": OFFSCREEN_TAIL}, # 1: E
-			{ # 2: S boulevard widening around a dual-side drive-through Island Courtyard!
-				"a": "A", "angle": 90.0, "length": 58.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL,
+			{
+				"a": "A", "b": "B",
 				"splits": [{
-					"s0": 7.5,
-					"s1": 46.5,
-					"ramp": 11.5,
-					"left": 5.8,
-					"right": 5.8,
+					"s0": 5.8,
+					"s1": 6.0 * CELL - 5.8,
+					"ramp": 8.6,
+					"left": 4.7,
+					"right": 4.7,
+					"arc_radius": 5.5,
 					"kind": "courtyard",
 					"style": "courtyard",
 				}],
-			},
-			{"a": "A", "angle": 180.0 + jitter_w, "length": 34.0, "bend": 13.0, "wave": 2.8, "offscreen_tail": OFFSCREEN_TAIL}, # 3: W
+			}, # 0: vertical island courtyard spine
+			{"a": "A", "angle": -90.0, "length": 26.0, "bend": bend_n, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 1: N
+			{"a": "A", "angle": 0.0, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 2: AE
+			{"a": "A", "angle": 180.0, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 3: AW
+			{"a": "B", "angle": 90.0, "length": 26.0, "bend": bend_s, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 4: S
+			{"a": "B", "angle": 0.0, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 5: BE
+			{"a": "B", "angle": 180.0, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 6: BW
 		],
 		"houses": [
-			{"road": 0, "lane": "ba", "from_a": 13.5, "residents": 20, "kind": "house"},
-			{"road": 0, "lane": "ab", "from_a": 24.5, "residents": 0, "kind": "shop"},
+			{"road": 1, "lane": "ba", "from_a": 11.5, "residents": 20, "kind": "house"},
+			{"road": 2, "lane": "ab", "from_a": 12.0, "residents": 0, "kind": "shop"},
 			{
 				"is_island": true,
-				"use_split_island": 2,
-				"home_road": 2,
+				"use_split_island": 0,
+				"home_road": 0,
 				"home_lane": "ab",
-				"exit_road": 2,
+				"exit_road": 0,
 				"exit_lane": "ba",
 				"kind": "parking_lot",
 				"capacity": courtyard_cap,
 				"residents": 0,
 			},
-			{"road": 1, "lane": "ba", "from_a": 14.5, "residents": 20, "kind": "house"},
-			{"road": 3, "lane": "ba", "from_a": 14.5, "residents": 0, "kind": "office"},
+			{"road": 3, "lane": "ba", "from_a": 12.0, "residents": 0, "kind": "office"},
+			{"road": 4, "lane": "ab", "from_a": 13.0, "residents": 20, "kind": "house"},
+			{"road": 5, "lane": "ba", "from_a": 12.0, "residents": 20, "kind": "house"},
 		],
 	}
 
 
-static func _build_divided_crossing_starter(seed_value: int, rng: RandomNumberGenerator, lot_cap: int) -> Dictionary:
-	var wave_x: float = rng.randf_range(2.2, 3.8) * (1.0 if rng.randf() < 0.5 else -1.0)
-	var bend_x: float = rng.randf_range(8.0, 14.0) * (1.0 if rng.randf() < 0.5 else -1.0)
-	var hw: float = DIVIDED_HALF_W
-	var merge_y: float = 28.0
+static func _build_divided_crossing_starter(seed_value: int, _rng: RandomNumberGenerator, lot_cap: int) -> Dictionary:
+	var flip_ns: bool = posmod(seed_value / 4, 2) == 1
 	var styles: Array = ["pond", "grove", "plaza"]
-	var north_style: String = str(styles[posmod(seed_value, styles.size())])
-	var south_style: String = str(styles[posmod(seed_value + 1, styles.size())])
+	var west_style: String = str(styles[posmod(seed_value, styles.size())])
+	var east_style: String = str(styles[posmod(seed_value + 1, styles.size())])
+	if flip_ns:
+		# Divided horizontal boulevard at bottom (y=+1, +3), 2nd intersection B at top (y=-3)
+		return {
+			"name": "Divided Blvd %d" % seed_value,
+			"nodes": [
+				{"id": "N", "pos": _c(0, 1), "linked_to": "S", "link_role": "primary"},
+				{"id": "S", "pos": _c(0, 3), "linked_to": "N", "link_role": "secondary"},
+				{"id": "B", "pos": _c(0, -3)},
+			],
+			"roads": [
+				{"a": "N", "b": "S", "median_bridge": true}, # 0: internal median connector (len = 8.8)
+				{"a": "S", "angle": 90.0, "length": 24.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 1: S stub
+				{"a": "N", "b": "B"}, # 2: vertical cross corridor to B
+				# North carriageway: westbound (entry E -> exit W)
+				{"a": "N", "angle": 0.0, "length": 30.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 3
+				{"a": "N", "angle": 180.0, "length": 30.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 4
+				# South carriageway: eastbound (entry W -> exit E)
+				{"a": "S", "angle": 180.0, "length": 30.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 5
+				{"a": "S", "angle": 0.0, "length": 30.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 6
+				# 2nd tappable intersection B stubs
+				{"a": "B", "angle": -90.0, "length": 24.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 7: BN
+				{"a": "B", "angle": 0.0, "length": 28.0, "bend": -45.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 8: BE
+				{"a": "B", "angle": 180.0, "length": 28.0, "bend": 45.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 9: BW
+			],
+			"houses": [
+				{"road": 1, "lane": "ab", "from_a": 11.5, "residents": 20, "kind": "house"},
+				{"road": 4, "lane": "ab", "from_a": 13.0, "residents": 0, "kind": "office"},
+				{"road": 6, "lane": "ab", "from_a": 13.0, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
+				{"road": 7, "lane": "ba", "from_a": 11.5, "residents": 20, "kind": "house"},
+				{"road": 8, "lane": "ab", "from_a": 12.0, "residents": 0, "kind": "shop"},
+				{"road": 9, "lane": "ba", "from_a": 12.0, "residents": 20, "kind": "house"},
+			],
+			"park_features": [
+				{"pos": [-14.0, 14.0], "dir": [1.0, 0.0], "rx": 2.4, "ry": 5.2, "style": west_style},
+				{"pos": [14.0, 14.0], "dir": [1.0, 0.0], "rx": 2.4, "ry": 5.2, "style": east_style},
+			],
+		}
+
+	# Divided horizontal boulevard at top (y=-3, -1), 2nd intersection B at bottom (y=+3)
 	return {
 		"name": "Divided Blvd %d" % seed_value,
 		"nodes": [
-			{"id": "W", "pos": [-hw, 0.0], "linked_to": "E", "link_role": "primary"},
-			{"id": "E", "pos": [hw, 0.0], "linked_to": "W", "link_role": "secondary"},
+			{"id": "N", "pos": _c(0, -3), "linked_to": "S", "link_role": "primary"},
+			{"id": "S", "pos": _c(0, -1), "linked_to": "N", "link_role": "secondary"},
+			{"id": "B", "pos": _c(0, 3)},
 		],
 		"roads": [
-			{"a": "W", "b": "E", "median_bridge": true}, # 0: internal median connector (len = 8.4)
-			{"a": "W", "angle": 180.0, "length": 34.0, "bend": -bend_x, "wave": wave_x, "offscreen_tail": OFFSCREEN_TAIL}, # 1: W cross stub
-			{"a": "E", "angle": 0.0, "length": 34.0, "bend": bend_x, "wave": -wave_x, "offscreen_tail": OFFSCREEN_TAIL}, # 2: E cross stub
-			# West carriageway: southbound (entry from N -> exit to S)
-			{"a": "W", "angle": -90.0, "length": 38.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 3: NW in
-			{"a": "W", "angle": 90.0, "length": 38.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 4: SW out
-			# East carriageway: northbound (entry from S -> exit to N)
-			{"a": "E", "angle": -90.0, "length": 38.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 5: NE out
-			{"a": "E", "angle": 90.0, "length": 38.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 6: SE in
+			{"a": "N", "b": "S", "median_bridge": true}, # 0: internal median connector (len = 8.8)
+			{"a": "N", "angle": -90.0, "length": 24.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 1: N stub
+			{"a": "S", "b": "B"}, # 2: vertical cross corridor to B
+			# North carriageway: westbound (entry E -> exit W)
+			{"a": "N", "angle": 0.0, "length": 30.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 3
+			{"a": "N", "angle": 180.0, "length": 30.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 4
+			# South carriageway: eastbound (entry W -> exit E)
+			{"a": "S", "angle": 180.0, "length": 30.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 5
+			{"a": "S", "angle": 0.0, "length": 30.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 6
+			# 2nd tappable intersection B stubs
+			{"a": "B", "angle": 90.0, "length": 24.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 7: BS
+			{"a": "B", "angle": 0.0, "length": 28.0, "bend": 45.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 8: BE
+			{"a": "B", "angle": 180.0, "length": 28.0, "bend": -45.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 9: BW
 		],
 		"houses": [
-			{"road": 1, "lane": "ba", "from_a": 13.5, "residents": 20, "kind": "house"},
-			{"road": 1, "lane": "ab", "from_a": 24.0, "residents": 0, "kind": "shop"},
-			{"road": 2, "lane": "ba", "from_a": 14.5, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
-			{"road": 2, "lane": "ab", "from_a": 25.0, "residents": 20, "kind": "house"},
-			{"road": 5, "lane": "ab", "from_a": 16.0, "residents": 0, "kind": "office"},
+			{"road": 1, "lane": "ba", "from_a": 11.5, "residents": 20, "kind": "house"},
+			{"road": 4, "lane": "ab", "from_a": 13.0, "residents": 0, "kind": "office"},
+			{"road": 6, "lane": "ab", "from_a": 13.0, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
+			{"road": 7, "lane": "ab", "from_a": 11.5, "residents": 20, "kind": "house"},
+			{"road": 8, "lane": "ab", "from_a": 12.0, "residents": 0, "kind": "shop"},
+			{"road": 9, "lane": "ba", "from_a": 12.0, "residents": 20, "kind": "house"},
 		],
 		"park_features": [
-			{"pos": [0.0, -merge_y * 0.62], "dir": [0.0, 1.0], "rx": 3.4, "ry": 7.0, "style": north_style},
-			{"pos": [0.0, merge_y * 0.62], "dir": [0.0, 1.0], "rx": 3.4, "ry": 7.0, "style": south_style},
+			{"pos": [-14.0, -14.0], "dir": [1.0, 0.0], "rx": 2.4, "ry": 5.2, "style": west_style},
+			{"pos": [14.0, -14.0], "dir": [1.0, 0.0], "rx": 2.4, "ry": 5.2, "style": east_style},
 		],
 	}
 
@@ -206,98 +451,83 @@ static func _build_bypass_starter(seed_value: int, rng: RandomNumberGenerator, l
 	var use_bridge: bool = posmod(seed_value / 4, 2) == 1
 	if use_bridge:
 		return _build_overpass_starter_fixed(seed_value, rng, lot_cap)
-	var flip: float = 1.0 if rng.randf() < 0.5 else -1.0
-	var wave_n: float = rng.randf_range(2.2, 3.8) * flip
-	var sign_x: float = -1.0 if posmod(seed_value / 8, 2) == 1 else 1.0
-	# Ground Free-Flow Bypass Ramp: sweeps wide on East/West flank from North entry (D) to East/West exit (M)
-	var d_x: float = 0.0
-	var d_y: float = -26.0
-	var m_x: float = 24.0 * sign_x
-	var m_y: float = 0.0
-	var e_ang: float = 0.0 if sign_x > 0.0 else 180.0
-	var w_ang: float = 180.0 if sign_x > 0.0 else 0.0
-	var m_end_dir_x: float = 1.0 if sign_x > 0.0 else -1.0
+	var sign_x: int = -1 if posmod(seed_value / 8, 2) == 1 else 1
+	var e_ang: float = 0.0 if sign_x > 0 else 180.0
+	var w_ang: float = 180.0 if sign_x > 0 else 0.0
 	return {
 		"name": "Bypass %d" % seed_value,
 		"nodes": [
-			{"id": "A", "pos": [0.0, 0.0]},
-			{"id": "D", "pos": [d_x, d_y]},
-			{"id": "M", "pos": [m_x, m_y], "control": "merge"},
+			{"id": "D", "pos": _c(0, -5)},
+			{"id": "A", "pos": _c(0, -2)},
+			{"id": "M", "pos": _c(3 * sign_x, -2), "control": "merge"},
+			{"id": "B", "pos": _c(0, 3)},
 		],
 		"roads": [
-			{"a": "D", "angle": -90.0, "length": 24.0, "bend": 8.0 * flip, "wave": wave_n, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 0: N entry into D
+			{"a": "D", "angle": -90.0, "length": 22.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 0: N entry
 			{"a": "D", "b": "A", "one_way": true, "divided_part": true}, # 1: D -> A southbound
-			{"a": "A", "b": "M", "one_way": true, "divided_part": true}, # 2: A -> M east/west
-			{"a": "M", "angle": e_ang, "length": 28.0, "bend": -10.0 * flip, "wave": 2.4, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 3: M exit
-			{ # 4: sweeping free-flow bypass ramp D -> M
-				"a": "D",
-				"b": "M",
-				"one_way": true,
-				"cubic": {"d_a": [sign_x * 0.72, 0.69], "d_b": [m_end_dir_x * 0.62, 0.78], "ha": 18.0, "hb": 18.0},
-			},
-			{"a": "A", "angle": 90.0, "length": 36.0, "bend": -10.0 * flip, "wave": -2.8, "offscreen_tail": OFFSCREEN_TAIL}, # 5: S stub
-			{"a": "A", "angle": w_ang, "length": 34.0, "bend": 12.0 * flip, "wave": 2.4, "offscreen_tail": OFFSCREEN_TAIL}, # 6: opposite horizontal stub
+			{"a": "A", "b": "M", "one_way": true, "divided_part": true}, # 2: A -> M horiz
+			{"a": "M", "angle": e_ang, "length": 24.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 3: M exit
+			{"a": "D", "b": "M", "one_way": true}, # 4: exact 45-degree diagonal free-flow bypass ramp!
+			{"a": "A", "b": "B"}, # 5: vertical 2-way spine to 2nd tappable light B
+			{"a": "A", "angle": w_ang, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 6: A horiz stub
+			{"a": "B", "angle": 90.0, "length": 24.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 7: BS
+			{"a": "B", "angle": 0.0, "length": 26.0, "bend": 45.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 8: BE
+			{"a": "B", "angle": 180.0, "length": 26.0, "bend": -45.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 9: BW
 		],
 		"houses": [
-			{"road": 5, "lane": "ba", "from_a": 13.5, "residents": 20, "kind": "house"},
-			{"road": 5, "lane": "ab", "from_a": 24.5, "residents": 0, "kind": "shop"},
-			{"road": 6, "lane": "ba", "from_a": 14.5, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
-			{"road": 6, "lane": "ab", "from_a": 25.0, "residents": 20, "kind": "house"},
-			{"road": 3, "lane": "ab", "from_a": 13.5, "residents": 0, "kind": "office"},
+			{"road": 3, "lane": "ab", "from_a": 11.5, "residents": 0, "kind": "office"},
+			{"road": 6, "lane": "ba", "from_a": 12.0, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
+			{"road": 5, "lane": "ab", "from_a": 16.0, "residents": 20, "kind": "house"},
+			{"road": 7, "lane": "ab", "from_a": 11.5, "residents": 20, "kind": "house"},
+			{"road": 8, "lane": "ab", "from_a": 12.0, "residents": 0, "kind": "shop"},
+			{"road": 9, "lane": "ba", "from_a": 12.0, "residents": 20, "kind": "house"},
 		],
 	}
 
 
-static func _build_overpass_starter_fixed(seed_value: int, rng: RandomNumberGenerator, lot_cap: int) -> Dictionary:
-	var flip: float = 1.0 if rng.randf() < 0.5 else -1.0
-	var bx: float = 19.0 * flip
-	var ramp_pts: Array = []
-	for i in 25:
-		var t: float = float(i) / 24.0
-		var u: float = 1.0 - t
-		var p0 := Vector2(0.0, -28.0)
-		var c1 := Vector2(bx * 1.15, -18.0)
-		var c2 := Vector2(bx * 1.15, 18.0)
-		var p3 := Vector2(0.0, 28.0)
-		var pt: Vector2 = (u * u * u) * p0 + (3.0 * u * u * t) * c1 + (3.0 * u * t * t) * c2 + (t * t * t) * p3
-		ramp_pts.append([pt.x, pt.y])
-	var cp = Path.from_points(ramp_pts.map(func(a): return Vector2(a[0], a[1])))
-	var half_len: float = cp.length * 0.5
-	var open_r: int = 5 if flip > 0.0 else 4
-	var br_r: int = 4 if flip > 0.0 else 5
+static func _build_overpass_starter_fixed(seed_value: int, _rng: RandomNumberGenerator, lot_cap: int) -> Dictionary:
+	var sign_x: int = -1 if posmod(seed_value / 8, 2) == 1 else 1
+	var wpts: Array = [[0, -4], [2 * sign_x, -2], [2 * sign_x, 0], [0, 2]]
+	var cp = RoadGeometry.make_grid_waypoints_path(wpts, 5.5)
+	var half_len: float = float(cp.length) * 0.5
+	var open_r: int = 5 if sign_x > 0 else 4
 	return {
 		"name": "Overpass %d" % seed_value,
 		"nodes": [
-			{"id": "A", "pos": [0.0, 0.0]},
-			{"id": "D", "pos": [0.0, -28.0]},
-			{"id": "M", "pos": [0.0, 28.0], "control": "merge"},
+			{"id": "D", "pos": _c(0, -4)},
+			{"id": "A", "pos": _c(0, -1)},
+			{"id": "M", "pos": _c(0, 2), "control": "merge"},
+			{"id": "B", "pos": _c(0, 5)},
 		],
 		"roads": [
-			{"a": "D", "angle": -90.0, "length": 24.0, "bend": 8.0 * flip, "wave": 2.4, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 0: N entry
+			{"a": "D", "angle": -90.0, "length": 22.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "entry_only": true, "divided_part": true}, # 0: N entry
 			{"a": "D", "b": "A", "one_way": true, "divided_part": true}, # 1: D -> A southbound
 			{"a": "A", "b": "M", "one_way": true, "divided_part": true}, # 2: A -> M southbound
-			{"a": "M", "angle": 90.0, "length": 24.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL, "one_way": true, "exit_only": true, "divided_part": true}, # 3: S exit
-			{"a": "A", "angle": 0.0, "length": 38.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 4: E ground street
-			{"a": "A", "angle": 180.0, "length": 38.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 5: W ground street
-			{ # 6: Elevated 1-way Overpass Bridge arching cleanly over the cross-street!
-				"a": "D",
-				"b": "M",
+			{"a": "M", "b": "B", "one_way": true, "divided_part": true}, # 3: M -> B southbound
+			{"a": "A", "angle": 0.0, "length": 30.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 4: AE
+			{"a": "A", "angle": 180.0, "length": 30.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 5: AW
+			{
+				"a": "D", "b": "M",
 				"one_way": true,
-				"points": ramp_pts,
-				"bridge_spans": [{"s0": maxf(4.0, half_len - 10.5), "s1": minf(cp.length - 4.0, half_len + 10.5)}],
-			},
+				"waypoints": wpts,
+				"arc_radius": 5.5,
+				"bridge_spans": [{"s0": maxf(4.0, half_len - 5.2), "s1": minf(float(cp.length) - 4.0, half_len + 5.2)}],
+			}, # 6: 8-way elevated overpass bridge crossing A's cross-street at 90 degrees!
+			{"a": "B", "angle": 90.0, "length": 22.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 7: BS
+			{"a": "B", "angle": 0.0, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 8: BE
+			{"a": "B", "angle": 180.0, "length": 28.0, "bend": 0.0, "wave": 0.0, "offscreen_tail": OFFSCREEN_TAIL}, # 9: BW
 		],
 		"houses": [
-			{"road": br_r, "lane": "ba", "from_a": 29.0, "residents": 20, "kind": "house"},
-			{"road": br_r, "lane": "ab", "from_a": 29.0, "residents": 0, "kind": "shop"},
-			{"road": open_r, "lane": "ba", "from_a": 14.5, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
-			{"road": open_r, "lane": "ab", "from_a": 25.0, "residents": 20, "kind": "house"},
-			{"road": 3, "lane": "ab", "from_a": 12.5, "residents": 0, "kind": "office"},
+			{"road": open_r, "lane": "ba", "from_a": 12.0, "residents": 0, "kind": "parking_lot", "capacity": lot_cap},
+			{"road": open_r, "lane": "ab", "from_a": 19.5, "residents": 20, "kind": "house"},
+			{"road": 7, "lane": "ab", "from_a": 11.5, "residents": 0, "kind": "office"},
+			{"road": 8, "lane": "ab", "from_a": 12.0, "residents": 0, "kind": "shop"},
+			{"road": 8, "lane": "ba", "from_a": 20.5, "residents": 20, "kind": "house"},
+			{"road": 9, "lane": "ba", "from_a": 12.5, "residents": 20, "kind": "house"},
 		],
 	}
 
 
-# Override bridge branch cleanly inside _build_bypass_starter
 static func can_expand(world) -> bool:
 	if tappable_count(world) >= MAX_TAPPABLE:
 		return false
@@ -324,7 +554,7 @@ static func _expand_s(r: Dictionary) -> float:
 
 static func _expand_dir(r: Dictionary) -> Vector2:
 	if r.has("center_path"):
-		var es := _expand_s(r)
+		var es: float = _expand_s(r)
 		var h: Vector2 = r.center_path.pose(es).heading
 		if h.length_squared() > 0.0001:
 			return h.normalized()
@@ -338,11 +568,11 @@ static func _expandable_stubs(world) -> Array:
 		if r.b != null or r.a == null or bool(r.get("one_way", false)) or bool(r.get("median_bridge", false)) or r.lane_ba == null:
 			continue
 		var p: Vector2 = _expand_point(r)
-		if absf(p.y) > EXPAND_Y_LIMIT or absf(p.x) > 58.0:
+		if absf(p.y) > EXPAND_Y_LIMIT or absf(p.x) > 48.0:
 			continue
 		var clear := true
 		for n in world.intersections:
-			if n.pos.distance_to(p) < 22.0:
+			if n.pos.distance_to(p) < 18.0:
 				clear = false
 				break
 		if not clear:
@@ -350,7 +580,7 @@ static func _expandable_stubs(world) -> Array:
 		for other in world.roads:
 			if other == r:
 				continue
-			if world._dist_to_road(p, other) < world.tuning.box_size * 2.0:
+			if world._dist_to_road(p, other) < world.tuning.box_size * 1.9:
 				clear = false
 				break
 		if clear:
@@ -364,7 +594,7 @@ static func _playable_pts(r: Dictionary) -> PackedVector2Array:
 	if not r.has("center_path"):
 		return r.get("center_pts", PackedVector2Array([r.p_a, r.p_b]))
 	var cp = r.center_path
-	var es := _expand_s(r)
+	var es: float = _expand_s(r)
 	if es >= float(cp.length) - 0.1:
 		return cp.points
 	var pts := PackedVector2Array()
@@ -375,7 +605,7 @@ static func _playable_pts(r: Dictionary) -> PackedVector2Array:
 
 static func _trim_center_path(cp, max_s: float):
 	var pts: Array = []
-	var steps := 24
+	var steps := 28
 	for i in steps + 1:
 		pts.append(cp.pose(max_s * float(i) / float(steps)).pos)
 	return Path.from_points(pts)
@@ -394,37 +624,40 @@ static func _find_bypass_spec(world) -> Dictionary:
 	for n in tappables:
 		for in_arm in n.arms:
 			var in_l = in_arm.in_lane
-			if in_l == null or in_l.one_way_closed or in_l.has_bridge() or in_l.is_median_bridge or in_l.length < 24.0:
+			if in_l == null or in_l.one_way_closed or in_l.has_bridge() or in_l.is_median_bridge or in_l.length < 22.0:
 				continue
 			for out_arm in n.arms:
 				if out_arm == in_arm:
 					continue
 				var out_l = out_arm.out_lane
-				if out_l == null or out_l.one_way_closed or out_l.has_bridge() or out_l.is_median_bridge or out_l.length < 24.0:
+				if out_l == null or out_l.one_way_closed or out_l.has_bridge() or out_l.is_median_bridge or out_l.length < 22.0:
 					continue
-				# Only create smooth right-turn or left-turn bypasses (skip near-straight U-shape)
 				var turn_dot: float = (-in_arm.dir).dot(out_arm.dir)
 				if absf(turn_dot) > 0.72:
 					continue
-				var s_div: float = clampf(in_l.length - 17.0, 9.5, in_l.length - 10.5)
-				var s_mrg: float = clampf(17.0, 10.5, out_l.length - 9.5)
+				var s_div: float = clampf(in_l.length - 15.0, 8.5, in_l.length - 9.5)
+				var s_mrg: float = clampf(15.0, 9.5, out_l.length - 8.5)
 				var p_div: Vector2 = in_l.point_at(s_div)
 				var h_div: Vector2 = in_l.heading_at(s_div)
 				var p_mrg: Vector2 = out_l.point_at(s_mrg)
 				var h_mrg: Vector2 = out_l.heading_at(s_mrg)
 				var chord: float = p_div.distance_to(p_mrg)
-				if chord < 16.0 or chord > 48.0:
+				if chord < 14.0 or chord > 42.0:
 					continue
-				var bp: Dictionary = RoadGeometry.make_bypass_path(p_div, h_div, p_mrg, h_mrg, chord * 0.48, chord * 0.48, 24)
+				# Exact 45-degree tangent takeoff & arrival rays
+				var turn_cross: float = h_div.cross(h_mrg)
+				var sgn: float = 1.0 if turn_cross >= 0.0 else -1.0
+				var d_a: Vector2 = h_div.rotated(sgn * PI * 0.25).normalized()
+				var d_b: Vector2 = h_mrg.rotated(-sgn * PI * 0.25).normalized()
+				var bp: Dictionary = RoadGeometry.make_8way_bypass_path(p_div, d_a, p_mrg, d_b, 5.2)
 				if not bool(bp.ok):
 					continue
-				var br: Dictionary = RoadGeometry.compute_bridge_spans(bp.path, world.lanes, world.intersections, world.tuning.box_size, 5.5, 5.5, [n], [in_l, out_l])
+				var br: Dictionary = RoadGeometry.compute_bridge_spans(bp.path, world.lanes, world.intersections, world.tuning.box_size, 5.0, 5.0, [n], [in_l, out_l])
 				if not bool(br.ok):
 					continue
-				# Keep ramp clear of buildings
 				var clear_h := true
 				for h in world.houses:
-					if world._dist_to_polyline(world.house_center(h), bp.path.points) < 5.5:
+					if world._dist_to_polyline(world.house_center(h), bp.path.points) < 5.0:
 						clear_h = false
 						break
 				if not clear_h:
@@ -450,9 +683,8 @@ static func _find_split_corridor_spec(world) -> Dictionary:
 		if r.lane_ab.has_bridge() or r.lane_ba.has_bridge():
 			continue
 		var cp = r.center_path
-		if cp == null or float(cp.length) < 34.0:
+		if cp == null or float(cp.length) < 30.0:
 			continue
-		# Require zero houses beside this corridor so splitting never swallows a driveway
 		var has_house := false
 		for h in world.houses:
 			if h.lane == r.lane_ab or h.lane == r.lane_ba or h.home_lane == r.lane_ab or h.home_lane == r.lane_ba:
@@ -465,13 +697,13 @@ static func _find_split_corridor_spec(world) -> Dictionary:
 		var rgt: Vector2 = Geo.right_of(mid_pose.heading)
 		var clear_sides := true
 		for side in [-1.0, 1.0]:
-			var probe: Vector2 = mid_pose.pos + rgt * side * 7.2
+			var probe: Vector2 = mid_pose.pos + rgt * side * 6.0
 			for other in world.roads:
-				if other != r and world._dist_to_road(probe, other) < world.tuning.box_size * 1.15:
+				if other != r and world._dist_to_road(probe, other) < world.tuning.box_size * 1.1:
 					clear_sides = false
 					break
 			for h in world.houses:
-				if world.house_center(h).distance_to(probe) < 6.8:
+				if world.house_center(h).distance_to(probe) < 6.0:
 					clear_sides = false
 					break
 		if clear_sides:
@@ -479,8 +711,6 @@ static func _find_split_corridor_spec(world) -> Dictionary:
 	return {}
 
 
-## Odd-wave enrichment: adds a zero-extra-light Free-Flow Bypass Ramp,
-## Overpass Bridge, Park Split, or Island Courtyard!
 static func expand_pathway(world, rng: RandomNumberGenerator) -> Dictionary:
 	if special_feature_count(world) >= MAX_FEATURES:
 		return {"ok": false}
@@ -571,9 +801,9 @@ static func _apply_bypass_pathway(world, spec: Dictionary) -> Dictionary:
 static func _apply_split_pathway(world, r: Dictionary, rng: RandomNumberGenerator) -> Dictionary:
 	var cp = r.center_path
 	var total_len: float = float(cp.length)
-	var use_courtyard: bool = _parking_lot_count(world) < 2 and total_len >= 40.0 and rng.randf() < 0.5
-	var pad: float = 8.0
-	var sp_w: float = 7.4 if use_courtyard else rng.randf_range(4.8, 5.8)
+	var use_courtyard: bool = _parking_lot_count(world) < 2 and total_len >= 34.0 and rng.randf() < 0.5
+	var pad: float = 6.0
+	var sp_w: float = 4.7 if use_courtyard else rng.randf_range(3.6, 4.4)
 	var styles: Array = ["pond", "grove", "plaza"]
 	var style: String = "courtyard" if use_courtyard else str(styles[rng.randi() % styles.size()])
 	var split_def: Dictionary = {
@@ -582,6 +812,7 @@ static func _apply_split_pathway(world, r: Dictionary, rng: RandomNumberGenerato
 		"ramp": 8.0,
 		"left": sp_w,
 		"right": sp_w,
+		"arc_radius": 5.5,
 		"kind": "courtyard" if use_courtyard else "park",
 		"style": style,
 	}
@@ -595,7 +826,6 @@ static func _apply_split_pathway(world, r: Dictionary, rng: RandomNumberGenerato
 	var islands: Array = RoadGeometry.build_corridor_lanes(ab, ba, cp, arm_a, arm_b, lw, r.a.half, r.b.half, [split_def])
 	r.splits = [split_def]
 	r.split_islands = islands
-	# Smoothly re-project any active cars by normalized arc length
 	for c in ab.cars:
 		c.s = clampf(c.s / old_ab_len * ab.length, 0.0, ab.length)
 	for c in ba.cars:
@@ -636,84 +866,67 @@ static func _apply_split_pathway(world, r: Dictionary, rng: RandomNumberGenerato
 	return {"ok": true, "pathway_kind": pkind, "new_road_indices": [r.index]}
 
 
-## Extend one outer stub road inside the portrait spine into a new staggered intersection.
+## Extend one outer stub road onto an 8-way grid cell inside the portrait corridor.
 static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
-	var stubs := _expandable_stubs(world)
+	var stubs: Array = _expandable_stubs(world)
 	if tappable_count(world) >= MAX_TAPPABLE or stubs.is_empty():
 		return {"ok": false}
-	var ordered := stubs.duplicate()
+	var grid = CityGrid.from_world(world)
+	var ordered: Array = stubs.duplicate()
 	for i in range(ordered.size() - 1, 0, -1):
-		var j := rng.randi_range(0, i)
+		var j: int = rng.randi_range(0, i)
 		var tmp = ordered[i]
 		ordered[i] = ordered[j]
 		ordered[j] = tmp
 	ordered.sort_custom(func(x, y):
 		var vx: float = absf(_expand_dir(x).y)
 		var vy: float = absf(_expand_dir(y).y)
-		return vx > vy
+		if absf(vx - vy) > 0.15:
+			return vx > vy
+		return absf(_expand_point(x).x) < absf(_expand_point(y).x)
 	)
 
 	var r: Dictionary = {}
 	var kept_specs: Array = []
 	for cand in ordered:
 		var cand_pos: Vector2 = _expand_point(cand)
-		var end_dir: Vector2 = _expand_dir(cand)
-		var back_dir := -end_dir
-		var side_order: Array = [90.0, -90.0] if rng.randf() < 0.5 else [-90.0, 90.0]
+		var end_dir: Vector2 = CityGrid.snap_dir(_expand_dir(cand))
+		var back_dir: Vector2 = -end_dir
+		var end_idx: int = CityGrid.snap_dir_idx(end_dir)
+		var side_order: Array = [2, -2] if rng.randf() < 0.5 else [-2, 2]
 		if cand.a != null and cand.a.arms.size() >= 3:
-			var sum_lat := 0.0
+			var sum_lat: float = 0.0
 			for arm in cand.a.arms:
 				sum_lat += arm.dir.dot(Geo.right_of(end_dir))
 			if absf(sum_lat) > 0.2:
-				side_order = [90.0, -90.0] if sum_lat > 0.0 else [-90.0, 90.0]
-		var base_offsets: Array = [0.0, side_order[0]]
+				side_order = [2, -2] if sum_lat > 0.0 else [-2, 2]
+		# Prefer exact 8-way straight + 90-degree T arms, then 135-degree diagonals
+		var try_step_offsets: Array = [0, side_order[0], side_order[1], 3, -3, 2, -2]
 		var valid_specs: Array = []
 		var chosen_dirs: Array = [back_dir]
-		for off_deg in base_offsets:
-			var jitter := rng.randf_range(-16.0, 16.0)
-			var d: Vector2 = end_dir.rotated(deg_to_rad(off_deg + jitter)).normalized()
+		for step_off in try_step_offsets:
+			if valid_specs.size() >= 2:
+				break
+			var d: Vector2 = CityGrid.dir_vec(end_idx + int(step_off))
 			var ok_arm := true
 			for existing in chosen_dirs:
-				if absf(existing.angle_to(d)) < MIN_ARM_ANGLE:
+				if absf((existing as Vector2).angle_to(d)) < MIN_TWO_WAY_ARM_ANGLE:
 					ok_arm = false
 					break
 			if not ok_arm:
 				continue
-			var play_len := rng.randf_range(34.0, 42.0)
-			var bend := 0.0
-			if rng.randf() < 0.78:
-				var bmag := rng.randf_range(10.0, 20.0)
-				bend = bmag if rng.randf() < 0.5 else -bmag
-			if absf(off_deg) < 1.0 and absf(cand_pos.x + d.x * play_len) > EXPAND_X_LIMIT:
-				bend = -signf(cand_pos.x + d.x * play_len) * 14.0
-			var wave := 0.0
-			if rng.randf() < 0.72:
-				var wmag := rng.randf_range(3.0, 5.2)
-				wave = wmag if rng.randf() < 0.5 else -wmag
-			var spec := _try_stub_spec(world, cand, cand_pos, d, play_len, bend, wave)
+			var play_len: float = 28.0 if absf(d.x) > 0.5 and absf(d.y) > 0.5 else 26.0
+			var bend: float = 0.0
+			if rng.randf() < 0.45:
+				bend = 45.0 if rng.randf() < 0.5 else -45.0
+			var spec: Dictionary = _try_stub_spec(world, grid, cand, cand_pos, d, play_len, bend)
 			if spec.is_empty():
-				spec = _try_stub_spec(world, cand, cand_pos, d, play_len, bend * 0.5, 0.0)
+				spec = _try_stub_spec(world, grid, cand, cand_pos, d, 24.0, 0.0)
 			if spec.is_empty():
-				spec = _try_stub_spec(world, cand, cand_pos, d, 30.0, 0.0, 0.0)
+				spec = _try_stub_spec(world, grid, cand, cand_pos, d, 20.0, 0.0)
 			if not spec.is_empty():
 				valid_specs.append(spec)
 				chosen_dirs.append(d)
-		if valid_specs.size() < 2:
-			var alt_d: Vector2 = end_dir.rotated(deg_to_rad(side_order[1])).normalized()
-			if chosen_dirs.all(func(ex): return absf(ex.angle_to(alt_d)) >= MIN_ARM_ANGLE):
-				var alt_spec := _try_stub_spec(world, cand, cand_pos, alt_d, 34.0, 0.0, 0.0)
-				if not alt_spec.is_empty():
-					valid_specs.append(alt_spec)
-		if valid_specs.size() < 2:
-			for fallback_ang in [120.0, -120.0, 75.0, -75.0, 105.0, -105.0]:
-				var fb_d: Vector2 = end_dir.rotated(deg_to_rad(fallback_ang)).normalized()
-				if chosen_dirs.all(func(ex): return absf(ex.angle_to(fb_d)) >= MIN_ARM_ANGLE):
-					var fb_spec := _try_stub_spec(world, cand, cand_pos, fb_d, 30.0, 0.0, 0.0)
-					if not fb_spec.is_empty():
-						valid_specs.append(fb_spec)
-						chosen_dirs.append(fb_d)
-						if valid_specs.size() >= 2:
-							break
 		if valid_specs.size() >= 2:
 			r = cand
 			kept_specs = valid_specs
@@ -724,18 +937,18 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 	var new_pos: Vector2 = _expand_point(r)
 	var r_end_dir: Vector2 = _expand_dir(r)
 	var r_expand_s: float = _expand_s(r)
-	var back_dir: Vector2 = -r_end_dir
+	var back_dir_f: Vector2 = -r_end_dir
 
 	var new_id: int = world.intersections.size()
 	var new_node = Intersection.new(new_id, "n%d" % new_id, new_pos)
-	var all_dirs: Array = [back_dir]
+	var all_dirs: Array = [back_dir_f]
 	for sp in kept_specs:
 		all_dirs.append(sp.dir)
 	all_dirs.sort_custom(func(x, y): return Geo.arm_angle(x) < Geo.arm_angle(y))
 	var back_arm_idx := -1
 	for i in all_dirs.size():
 		new_node.add_arm(all_dirs[i])
-		if all_dirs[i].distance_to(back_dir) < 0.01:
+		if (all_dirs[i] as Vector2).distance_to(back_dir_f) < 0.01:
 			back_arm_idx = i
 	new_node.finalize(world.tuning.box_size, world.tuning.clearance_time)
 	world.intersections.append(new_node)
@@ -785,7 +998,7 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 			continue
 		var matched_spec: Dictionary = {}
 		for sp in kept_specs:
-			if sp.dir.distance_to(arm.dir) < 0.02:
+			if (sp.dir as Vector2).distance_to(arm.dir) < 0.02:
 				matched_spec = sp
 				break
 		if matched_spec.is_empty():
@@ -853,7 +1066,7 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 	var best_dot := -2.0
 	for k in new_exits.size():
 		var nr: Dictionary = world.roads[new_road_indices[k]]
-		var dot_v: float = nr.dir.dot(r_end_dir)
+		var dot_v: float = (nr.dir as Vector2).dot(r_end_dir)
 		if dot_v > best_dot:
 			best_dot = dot_v
 			cont_exit = new_exits[k]
@@ -939,19 +1152,33 @@ static func expand(world, rng: RandomNumberGenerator) -> Dictionary:
 	return {"ok": true, "node": new_node, "new_road_indices": new_road_indices}
 
 
-static func _try_stub_spec(world, skip_road: Dictionary, origin: Vector2, dir: Vector2, play_len: float, bend_deg: float, wave_amp: float) -> Dictionary:
-	var info := RoadGeometry.make_stub_center_path(origin, dir, play_len, bend_deg, wave_amp, OFFSCREEN_TAIL)
+static func _extended_pts(r: Dictionary, extra: float = 28.0) -> PackedVector2Array:
+	if not r.has("center_path"):
+		return r.get("center_pts", PackedVector2Array([r.p_a, r.p_b]))
+	var cp = r.center_path
+	var max_s: float = minf(float(cp.length), _expand_s(r) + extra)
+	var pts := PackedVector2Array()
+	for i in 21:
+		pts.append(cp.pose(max_s * float(i) / 20.0).pos)
+	return pts
+
+
+static func _try_stub_spec(world, _grid, skip_road: Dictionary, origin: Vector2, dir: Vector2, play_len: float, bend_deg: float) -> Dictionary:
+	var info: Dictionary = RoadGeometry.make_stub_center_path(origin, dir, play_len, bend_deg, 0.0, OFFSCREEN_TAIL)
+	var try_len: float = minf(float(info.path.length), float(info.expand_s) + 14.0)
 	var play_pts := PackedVector2Array()
-	var es := float(info.expand_s)
-	for i in 17:
-		play_pts.append(info.path.pose(es * float(i) / 16.0).pos)
+	for i in 23:
+		play_pts.append(info.path.pose(try_len * float(i) / 22.0).pos)
 	for n in world.intersections:
-		if world._dist_to_polyline(n.pos, play_pts) < world.tuning.box_size * 1.8:
+		if world._dist_to_polyline(n.pos, play_pts) < world.tuning.box_size * 1.55:
+			return {}
+	for h in world.houses:
+		if world._dist_to_polyline(world.house_center(h), play_pts) < world.tuning.box_size * 0.5 + 3.0:
 			return {}
 	for other in world.roads:
 		if other == skip_road:
 			continue
-		var other_pts := _playable_pts(other)
-		if world._polyline_gap(play_pts, other_pts) < world.tuning.box_size * 1.35:
+		var other_pts: PackedVector2Array = _extended_pts(other, 14.0)
+		if world._polyline_gap(play_pts, other_pts) < world.tuning.box_size * 1.25:
 			return {}
-	return {"dir": dir, "bend": bend_deg, "wave": wave_amp, "info": info}
+	return {"dir": dir, "bend": bend_deg, "wave": 0.0, "info": info}

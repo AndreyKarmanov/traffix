@@ -53,4 +53,4 @@ static func parking_stall_pos(house, stall_idx: int, tuning) -> Vector2:
 	var idx: int = clampi(stall_idx, 0, cap - 1)
 	var px: float = start_x + (float(idx) + 0.5) * stall_w
 	var py: float = 0.0 if house.is_island else (hh - 1.48)
-	return c + (t * px + rgt * py) * 1.15
+	return c + (t * px + rgt * py) * 0.94

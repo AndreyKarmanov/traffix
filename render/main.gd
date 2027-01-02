@@ -3,6 +3,7 @@ extends Node2D
 
 const Run = preload("res://sim/run.gd")
 const Tuning = preload("res://sim/tuning.gd")
+const CityExpander = preload("res://sim/city_expander.gd")
 const Sfx = preload("res://render/sfx.gd")
 
 var run
@@ -14,7 +15,16 @@ var _recorded := false
 const BEST_PATH := "user://best.txt"
 
 
+func _next_random_seed() -> int:
+	var candidate: int = randi_range(1, 999999)
+	while candidate == _seed:
+		candidate = randi_range(1, 999999)
+	return candidate
+
+
 func _ready() -> void:
+	randomize()
+	_seed = _next_random_seed()
 	sfx = Sfx.new()
 	add_child(sfx)
 	var f := FileAccess.open(BEST_PATH, FileAccess.READ)
@@ -26,7 +36,7 @@ func _ready() -> void:
 
 
 func new_game(start_at_title: bool = false) -> void:
-	_seed += 1
+	_seed = _next_random_seed()
 	run = Run.new(Tuning.load_default(), _seed)
 	if start_at_title:
 		run.start_in_title()
@@ -40,6 +50,18 @@ func new_game(start_at_title: bool = false) -> void:
 
 func start_from_title() -> void:
 	new_game(false)
+
+
+func start_dev_gallery() -> void:
+	_seed = CityExpander.DEV_GALLERY_SEED
+	run = Run.new(Tuning.load_default(), _seed)
+	run.begin_play()
+	$WorldView.world = run.world
+	$WorldView.wave = run.wave
+	_recorded = false
+	$Ui.setup(run, $WorldView, self, _best, sfx)
+	if $Ui.has_method("show_toast"):
+		$Ui.show_toast("Dev Gallery: All Intersections", Color("e8a838"))
 
 
 func _process(delta: float) -> void:
@@ -59,6 +81,18 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if event.pressed and not event.echo:
 		if event.keycode == KEY_R:
 			new_game(false)
+		elif event.keycode == KEY_G:
+			start_dev_gallery()
+		elif event.keycode == KEY_L:
+			var styles: int = $WorldView.SIGNAL_STYLE_NAMES.size()
+			$WorldView.signal_style = ($WorldView.signal_style + 1) % styles
+			if $Ui.has_method("show_toast"):
+				$Ui.show_toast("Lights: %s" % $WorldView.SIGNAL_STYLE_NAMES[$WorldView.signal_style], Color("e8a838"))
+		elif event.keycode >= KEY_1 and event.keycode <= KEY_7:
+			var idx: int = int(event.keycode - KEY_1)
+			$WorldView.signal_style = idx
+			if $Ui.has_method("show_toast"):
+				$Ui.show_toast("Lights: %s" % $WorldView.SIGNAL_STYLE_NAMES[idx], Color("e8a838"))
 		elif event.keycode == KEY_ESCAPE or event.keycode == KEY_P:
 			if run.state == Run.State.PLAYING:
 				run.pause()

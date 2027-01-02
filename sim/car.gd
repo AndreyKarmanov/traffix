@@ -27,6 +27,7 @@ var origin_stall := -1 # Parking lot stall index (0..capacity-1) when exiting a 
 var dest_house = null # House or null (= outside edge)
 
 var wait_time := 0.0 # continuous time spent stopped
+var release_wait := 0.0 # wait_time preserved across the stop_offset launch gap into the box
 var stopped := false
 var pace := 0.0 # current speed; builds up towards `speed` after a stop
 var prev_pace := 0.0 # previous tick speed for squash/stretch telemetry

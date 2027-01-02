@@ -1,0 +1,9 @@
+Track: Jazz
+Author: Spring Spring
+Source: https://opengameart.org/content/jazz-1
+File: jazz_1.ogg (converted to bgm_jazz.ogg with a 10ms tail fade-out for click-free looping)
+License: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+To the extent possible under law, the author waived all copyright and related
+or neighboring rights to this work. No attribution is required.

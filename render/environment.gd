@@ -1,12 +1,13 @@
 extends RefCounted
-## Cozy Daylight Miniature environment renderer (Lane-First "Split & Snap"):
-## Unified single-lane painter ribbons compiled into two cached ArrayMeshes:
-##   _ground_road_mesh — shadows, curbs, asphalt, snapped centerlines, split
-##                       chevrons, Express white shoulders, yield triangles, crosswalks
-##   _bridge_road_mesh — cast shadow over ground cars, concrete parapet rails,
-##                       abutment caps, bridge deck asphalt, deck markings
-## Also draws curated park_features (ponds, groves, plazas), dual-sided Island
-## Courtyard buildings, and village houses (Lv1/Lv2/Lv3 Hub).
+## Slim Flat Vector Environment Renderer (Mini Motorways-inspired, 8-Way Grid):
+## Compiles all static roads into two cached ArrayMeshes:
+##   _ground_road_mesh — soft shadow, subtle shoulder hairline, flat slate asphalt,
+##                       concentric exact-tangent junction & 45-degree gore fillets,
+##                       rounded split gore noses, faint dashed centerlines, compact
+##                       one-way ticks, Express white shoulders, yield triangles, crosswalks
+##   _bridge_road_mesh — cast shadow, crisp side rails, abutment caps, deck asphalt,
+##                       and deck directional ticks
+## Also draws flat vector ponds, plazas, trees, and slimmer grid-aligned buildings.
 
 const Geo = preload("res://sim/geo.gd")
 const Geometry = preload("res://render/geometry.gd")
@@ -15,32 +16,36 @@ const RoadGeometry = preload("res://sim/road_geometry.gd")
 const House = preload("res://sim/house.gd")
 const Ctl = preload("res://sim/intersection.gd").Ctl
 
-const GRASS := Color("dfe8d3")
-const GRASS_PATCH := Color("d4e0c4")
-const CURB := Color("ebe7dc")
-const CURB_SHADOW := Color(0.14, 0.18, 0.14, 0.18)
-const ASPHALT := Color("515763")
-const ASPHALT_BRIDGE := Color("5a616e")
-const ASPHALT_EXPRESS := Color("373d47") # fresh dark highway tarmac for Express Lanes
-const ASPHALT_DARK := Color("454b56")
-const BRIDGE_SHADOW := Color(0.08, 0.11, 0.14, 0.28)
-const BRIDGE_RAIL := Color("8f96a2")
-const BRIDGE_DECK_RIM := Color("e6e4dc")
-const LANE_LINE := Color(0.95, 0.94, 0.9, 0.52)
-const LANE_LINE_EXPRESS := Color(0.96, 0.97, 0.99, 0.72)
-const ARROW_COL := Color(0.96, 0.94, 0.84, 0.72)
-const POND := Color("88c5d9")
-const POND_RIM := Color("c6dfb9")
-const WALLS := Color("f4f1e8")
+# Slim Mini Motorways-inspired flat vector palette
+const GRASS := Color("e6ecdb")
+const GRASS_PATCH := Color("dde5cf")
+const ROAD_EDGE := Color("cfd6c4") # ultra-slim subtle hairline shoulder (no thick cream border)
+const ROAD_SHADOW := Color(0.14, 0.18, 0.16, 0.14)
+const ASPHALT := Color("464e5c")
+const ASPHALT_BRIDGE := Color("555e6e")
+const ASPHALT_EXPRESS := Color("303744")
+const ASPHALT_DARK := Color("3d4452")
+const BRIDGE_SHADOW := Color(0.08, 0.11, 0.14, 0.24)
+const BRIDGE_RAIL := Color("c6ccd4")
+const BRIDGE_DECK_RIM := Color("e4e8ec")
+const LANE_LINE := Color(0.96, 0.96, 0.93, 0.34)
+const LANE_LINE_EXPRESS := Color(0.96, 0.97, 0.99, 0.62)
+const ARROW_COL := Color(0.96, 0.95, 0.90, 0.50)
+const POND := Color("8ac6da")
+const POND_RIM := Color("d1e1c4")
+const WALLS := Color("f5f3ec")
 const ROOFS := [
-	Color("b8735b"), # muted terracotta
-	Color("76818e"), # weathered slate
-	Color("9e8268"), # warm timber
-	Color("c4a882"), # sandstone
-	Color("7f9482"), # muted sage
+	Color("c27a61"), # muted terracotta
+	Color("748292"), # slate blue-grey
+	Color("a6886d"), # warm timber
+	Color("c7ad87"), # sandstone
+	Color("7f9784"), # muted sage
 ]
 const INK := Color("2b2f38")
-const HOUSE_SCALE := 1.32
+const HOUSE_SCALE := 1.04
+const SHOP_SCALE := 1.06
+const OFFICE_SCALE := 1.08
+const LOT_SCALE := 0.94
 
 var _trees: Array = [] # {pos, r, shade}
 var _ponds: Array = [] # {pos, r, angle}
@@ -62,13 +67,13 @@ func populate_scenery(world, seed_val: int = 1) -> void:
 	_road_cache_key = ""
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val * 31337 + 17
-	var bounds := _world_bounds(world).grow(65.0)
-	for i in 18:
+	var bounds := _world_bounds(world).grow(55.0)
+	for i in 16:
 		_patches.append({
 			"pos": Vector2(rng.randf_range(bounds.position.x, bounds.end.x), rng.randf_range(bounds.position.y, bounds.end.y)),
-			"r": rng.randf_range(12.0, 28.0),
+			"r": rng.randf_range(11.0, 24.0),
 		})
-	# Populate curated park features inside split medians & divided boulevard islands
+	# Curated park features inside split medians & divided boulevard islands
 	for pf in world.park_features:
 		var ip: Vector2 = pf.pos
 		var idir: Vector2 = pf.get("dir", Vector2(0.0, 1.0))
@@ -77,46 +82,46 @@ func populate_scenery(world, seed_val: int = 1) -> void:
 		else:
 			idir = idir.normalized()
 		var irgt: Vector2 = Geo.right_of(idir)
-		var rx: float = float(pf.get("rx", 3.2))
-		var ry: float = float(pf.get("ry", 4.5))
+		var rx: float = float(pf.get("rx", 2.8))
+		var ry: float = float(pf.get("ry", 4.2))
 		var style: String = str(pf.get("style", "pond"))
-		var r_fit: float = maxf(1.6, minf(rx, ry) * 0.72)
+		var r_fit: float = maxf(1.4, minf(rx, ry) * 0.72)
 		match style:
 			"grove":
-				_trees.append({"pos": ip, "r": clampf(r_fit * 0.62, 1.25, 2.0), "shade": 0.35})
-				_trees.append({"pos": ip + idir * maxf(1.8, ry * 0.72), "r": clampf(r_fit * 0.48, 1.05, 1.55), "shade": 0.65})
-				_trees.append({"pos": ip - idir * maxf(1.8, ry * 0.72), "r": clampf(r_fit * 0.46, 1.05, 1.50), "shade": 0.20})
-				if rx >= 3.2:
-					_trees.append({"pos": ip + irgt * (rx * 0.36) + idir * 0.5, "r": 1.08, "shade": 0.52})
-					_trees.append({"pos": ip - irgt * (rx * 0.36) - idir * 0.5, "r": 1.04, "shade": 0.42})
+				_trees.append({"pos": ip, "r": clampf(r_fit * 0.62, 1.1, 1.75), "shade": 0.35})
+				_trees.append({"pos": ip + idir * maxf(1.6, ry * 0.68), "r": clampf(r_fit * 0.46, 0.95, 1.38), "shade": 0.65})
+				_trees.append({"pos": ip - idir * maxf(1.6, ry * 0.68), "r": clampf(r_fit * 0.44, 0.92, 1.32), "shade": 0.20})
+				if rx >= 2.9:
+					_trees.append({"pos": ip + irgt * (rx * 0.36) + idir * 0.4, "r": 0.92, "shade": 0.52})
+					_trees.append({"pos": ip - irgt * (rx * 0.36) - idir * 0.4, "r": 0.90, "shade": 0.42})
 			"plaza":
-				_plazas.append({"pos": ip, "r": clampf(r_fit * 0.92, 2.1, 3.8)})
-				_ponds.append({"pos": ip, "r": clampf(r_fit * 0.42, 1.0, 1.75), "angle": 0.0})
-				_trees.append({"pos": ip + idir * maxf(2.4, ry * 0.85), "r": 1.15, "shade": 0.32})
-				_trees.append({"pos": ip - idir * maxf(2.4, ry * 0.85), "r": 1.15, "shade": 0.58})
+				_plazas.append({"pos": ip, "r": clampf(r_fit * 0.90, 1.8, 3.2)})
+				_ponds.append({"pos": ip, "r": clampf(r_fit * 0.42, 0.85, 1.5), "angle": 0.0})
+				_trees.append({"pos": ip + idir * maxf(2.1, ry * 0.82), "r": 1.0, "shade": 0.32})
+				_trees.append({"pos": ip - idir * maxf(2.1, ry * 0.82), "r": 1.0, "shade": 0.58})
 			_: # "pond"
-				_ponds.append({"pos": ip, "r": clampf(r_fit * 0.86, 1.75, 3.4), "angle": 0.4})
-				_trees.append({"pos": ip - idir * maxf(2.5, ry * 0.86), "r": 1.24, "shade": 0.25})
-				_trees.append({"pos": ip + idir * maxf(2.5, ry * 0.86), "r": 1.18, "shade": 0.58})
+				_ponds.append({"pos": ip, "r": clampf(r_fit * 0.82, 1.5, 2.8), "angle": 0.4})
+				_trees.append({"pos": ip - idir * maxf(2.2, ry * 0.82), "r": 1.05, "shade": 0.25})
+				_trees.append({"pos": ip + idir * maxf(2.2, ry * 0.82), "r": 1.0, "shade": 0.58})
 
 	for i in 3:
 		for attempt in 20:
 			var p := Vector2(rng.randf_range(bounds.position.x + 8, bounds.end.x - 8), rng.randf_range(bounds.position.y + 8, bounds.end.y - 8))
-			var r := rng.randf_range(6.5, 10.5)
-			if _scenery_clear(world, p, r + 5.5):
+			var r := rng.randf_range(5.2, 8.8)
+			if _scenery_clear(world, p, r + 4.8):
 				_ponds.append({"pos": p, "r": r, "angle": rng.randf() * TAU})
 				break
 	for i in 95:
 		var p := Vector2(rng.randf_range(bounds.position.x, bounds.end.x), rng.randf_range(bounds.position.y, bounds.end.y))
-		var r := rng.randf_range(1.6, 2.9)
-		if _scenery_clear(world, p, r + 4.2):
+		var r := rng.randf_range(1.25, 2.25)
+		if _scenery_clear(world, p, r + 3.6):
 			_trees.append({"pos": p, "r": r, "shade": rng.randf()})
 
 
 func prune_scenery(world) -> void:
-	_trees = _trees.filter(func(t): return _scenery_clear(world, t.pos, t.r + 3.2))
-	_ponds = _ponds.filter(func(pd): return _scenery_clear(world, pd.pos, pd.r + 3.5))
-	_plazas = _plazas.filter(func(pl): return _scenery_clear(world, pl.pos, pl.r + 2.8))
+	_trees = _trees.filter(func(t): return _scenery_clear(world, t.pos, t.r + 2.8))
+	_ponds = _ponds.filter(func(pd): return _scenery_clear(world, pd.pos, pd.r + 3.0))
+	_plazas = _plazas.filter(func(pl): return _scenery_clear(world, pl.pos, pl.r + 2.4))
 
 
 func animate_new_roads(indices: Array) -> void:
@@ -158,7 +163,7 @@ func _scenery_clear(world, p: Vector2, pad: float) -> bool:
 		if n.pos.distance_to(p) < n.half * 1.5 + pad:
 			return false
 	for h in world.houses:
-		if Geometry.house_center(h, world.tuning).distance_to(p) < 4.5 + pad:
+		if Geometry.house_center(h, world.tuning).distance_to(p) < 3.8 + pad:
 			return false
 	for pd in _ponds:
 		if pd.pos.distance_to(p) < pd.r + pad:
@@ -167,22 +172,22 @@ func _scenery_clear(world, p: Vector2, pad: float) -> bool:
 
 
 func draw_ground(ci: CanvasItem, screen_rect: Rect2, world, offset: Vector2, ppu: float, wave: int) -> void:
-	var warmth := clampf((wave - 1) * 0.06, 0.0, 0.32)
-	var bg := GRASS.lerp(Color("e8dfb9"), warmth)
-	var patch_col := GRASS_PATCH.lerp(Color("dfd4a8"), warmth)
+	var warmth := clampf((wave - 1) * 0.05, 0.0, 0.25)
+	var bg := GRASS.lerp(Color("ece4c4"), warmth)
+	var patch_col := GRASS_PATCH.lerp(Color("e3dab6"), warmth)
 	ci.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	ci.draw_rect(screen_rect, bg)
 	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
 	for pa in _patches:
 		ci.draw_circle(pa.pos, pa.r, patch_col)
 	for pl in _plazas:
-		ci.draw_circle(pl.pos + Vector2(0.25, 0.35), float(pl.r) + 0.4, Color(0.12, 0.14, 0.12, 0.14))
-		ci.draw_circle(pl.pos, float(pl.r), Color("e7dfd0"))
-		ci.draw_arc(pl.pos, float(pl.r) - 0.35, 0.0, TAU, 24, Color("d4c9b6"), 0.25)
+		ci.draw_circle(pl.pos + Vector2(0.18, 0.26), float(pl.r) + 0.24, Color(0.12, 0.14, 0.12, 0.10))
+		ci.draw_circle(pl.pos, float(pl.r), Color("ece6d9"))
+		ci.draw_arc(pl.pos, float(pl.r) - 0.28, 0.0, TAU, 24, Color("dad2c2"), 0.18)
 	for pd in _ponds:
-		ci.draw_circle(pd.pos, pd.r + 1.0, POND_RIM)
+		ci.draw_circle(pd.pos, pd.r + 0.65, POND_RIM)
 		ci.draw_circle(pd.pos, pd.r, POND)
-		ci.draw_arc(pd.pos + Vector2(-pd.r * 0.2, -pd.r * 0.2), pd.r * 0.55, 0.2, 1.5, 16, Color(1, 1, 1, 0.35), 0.35)
+		ci.draw_arc(pd.pos + Vector2(-pd.r * 0.2, -pd.r * 0.2), pd.r * 0.55, 0.25, 1.45, 16, Color(1, 1, 1, 0.30), 0.25)
 
 
 func _road_key(world) -> String:
@@ -209,6 +214,10 @@ func _road_key(world) -> String:
 
 
 func _append_tri(verts: PackedVector2Array, cols: PackedColorArray, a: Vector2, b: Vector2, c: Vector2, col: Color) -> void:
+	if not is_finite(a.x) or not is_finite(a.y) or not is_finite(b.x) or not is_finite(b.y) or not is_finite(c.x) or not is_finite(c.y):
+		return
+	if absf((b - a).cross(c - a)) <= 0.0002:
+		return
 	verts.append(a)
 	verts.append(b)
 	verts.append(c)
@@ -218,6 +227,8 @@ func _append_tri(verts: PackedVector2Array, cols: PackedColorArray, a: Vector2, 
 
 
 func _append_disc(verts: PackedVector2Array, cols: PackedColorArray, c: Vector2, r: float, segs: int, col: Color) -> void:
+	if r <= 0.02:
+		return
 	for i in segs:
 		var a0 := TAU * float(i) / float(segs)
 		var a1 := TAU * float(i + 1) / float(segs)
@@ -265,27 +276,202 @@ func _append_ribbon_tris(verts: PackedVector2Array, cols: PackedColorArray, pts:
 		var b := right[i]
 		var c := right[i + 1]
 		var d := left[i + 1]
-		if absf((b - a).cross(c - a)) > 0.001:
-			_append_tri(verts, cols, a, b, c, col)
-		if absf((c - a).cross(d - a)) > 0.001:
-			_append_tri(verts, cols, a, c, d, col)
+		_append_tri(verts, cols, a, b, c, col)
+		_append_tri(verts, cols, a, c, d, col)
 	if cap_start:
 		_append_disc(verts, cols, pts[0] + shift, hw, 12, col)
 	if cap_end:
 		_append_disc(verts, cols, pts[n - 1] + shift, hw, 12, col)
 
 
-## Sample a lane sub-range [s0, s1] into a smooth polyline.
+## Exact tangent circular-arc corner & 45-degree gore fillet junction silhouette.
+## Generates one clean closed fan polygon per intersection covering ALL adjacent
+## arm pairs so curbs/edges wrap smoothly with zero V-notches or protruding discs.
+func _append_junction_silhouette(verts: PackedVector2Array, cols: PackedColorArray, n, lw: float, w_asphalt: float, border_extra: float, col: Color, shift: Vector2 = Vector2.ZERO) -> void:
+	var arm_count: int = n.arms.size()
+	if arm_count < 2:
+		return
+	var w_pass: float = w_asphalt + border_extra * 2.0
+	var hw_two: float = lw * 0.5 + w_pass * 0.5
+	var hw_one: float = w_pass * 0.5
+	var hw_two_asp: float = lw * 0.5 + w_asphalt * 0.5
+	var hw_one_asp: float = w_asphalt * 0.5
+
+	var perim := PackedVector2Array()
+	for i in arm_count:
+		var arm_a = n.arms[i]
+		var arm_b = n.arms[(i + 1) % arm_count]
+		var da: Vector2 = arm_a.dir
+		var db: Vector2 = arm_b.dir
+		var ra: Vector2 = Geo.right_of(da)
+		var rb: Vector2 = Geo.right_of(db)
+		var hwa: float = hw_two if arm_a.one_way == 0 else hw_one
+		var hwb: float = hw_two if arm_b.one_way == 0 else hw_one
+		var hwa_asp: float = hw_two_asp if arm_a.one_way == 0 else hw_one_asp
+		var hwb_asp: float = hw_two_asp if arm_b.one_way == 0 else hw_one_asp
+		var pa: Vector2 = n.pos + ra * hwa
+		var pb: Vector2 = n.pos - rb * hwb
+		var reach_a: float = float(n.half) + 0.35
+		var reach_b: float = float(n.half) + 0.35
+		var lane_a = arm_a.out_lane if arm_a.out_lane != null else arm_a.in_lane
+		var lane_b = arm_b.out_lane if arm_b.out_lane != null else arm_b.in_lane
+		if lane_a != null and lane_a.length > 0.0:
+			reach_a = minf(reach_a + 3.0, float(n.half) + lane_a.length * 0.45)
+		if lane_b != null and lane_b.length > 0.0:
+			reach_b = minf(reach_b + 3.0, float(n.half) + lane_b.length * 0.45)
+
+		var phi: float = fposmod(Geo.arm_angle(db) - Geo.arm_angle(da), TAU)
+		if phi > 0.25 and phi < PI - 0.10:
+			var det: float = da.cross(db)
+			if absf(det) > 0.05:
+				# Compute asphalt fillet center once so shadow/edge/asphalt arcs are strictly concentric!
+				var pa_asp: Vector2 = n.pos + ra * hwa_asp
+				var pb_asp: Vector2 = n.pos - rb * hwb_asp
+				var t_asp: float = (pb_asp - pa_asp).cross(db) / det
+				var u_asp: float = (pb_asp - pa_asp).cross(da) / det
+				var v_asp: Vector2 = pa_asp + da * t_asp
+				var r_base: float = 2.05 if phi >= 1.35 else (1.55 if phi >= 0.95 else 0.95)
+				var tan_half: float = maxf(tan(phi * 0.5), 0.05)
+				var d_tan: float = r_base / tan_half
+				var max_dtan_a: float = maxf(0.15, (float(n.half) + (lane_a.length * 0.42 if lane_a != null else 3.0)) - t_asp)
+				var max_dtan_b: float = maxf(0.15, (float(n.half) + (lane_b.length * 0.42 if lane_b != null else 3.0)) - u_asp)
+				d_tan = clampf(d_tan, 0.15, minf(max_dtan_a, max_dtan_b))
+				var r_asp: float = maxf(0.28, d_tan * tan_half)
+				var ta_asp: Vector2 = v_asp + da * d_tan
+				var center: Vector2 = ta_asp + ra * r_asp
+				var r_pass: float = maxf(0.16, r_asp - border_extra)
+				var ta_pass: Vector2 = center - ra * r_pass
+				var tb_pass: Vector2 = center + rb * r_pass
+				var ang0: float = (ta_pass - center).angle()
+				var ang1: float = (tb_pass - center).angle()
+				var sweep: float = fposmod(ang0 - ang1, TAU)
+				var steps: int = 10
+				# Arm A base point inside box, fillet arc A -> B, Arm B base point
+				perim.append(pa + da * maxf(0.0, t_asp - 0.1))
+				for s_i in steps + 1:
+					var frac: float = float(s_i) / float(steps)
+					var ang: float = ang0 - sweep * frac
+					perim.append(center + Vector2.from_angle(ang) * r_pass)
+				perim.append(pb + db * maxf(0.0, u_asp - 0.1))
+				continue
+		# Flat or reflex side (e.g. back of a T-junction or wide bend)
+		var base_ra: float = float(n.half) + 0.18
+		var base_rb: float = float(n.half) + 0.18
+		perim.append(pa + da * base_ra)
+		if phi > PI + 0.15:
+			# Subtle smooth convex arc around outer bend back
+			var a_mid0: float = (pa - n.pos).angle()
+			var a_mid1: float = (pb - n.pos).angle()
+			var sw: float = fposmod(a_mid1 - a_mid0, TAU)
+			var r_out: float = maxf(hwa, hwb)
+			for s_i in range(1, 6):
+				var ang: float = a_mid0 + sw * (float(s_i) / 6.0)
+				perim.append(n.pos + Vector2.from_angle(ang) * r_out)
+		perim.append(pb + db * base_rb)
+
+	var c: Vector2 = n.pos + shift
+	var pc: int = perim.size()
+	if pc < 3:
+		return
+	for k in pc:
+		_append_tri(verts, cols, c, perim[k] + shift, perim[(k + 1) % pc] + shift, col)
+
+
+## Fill the narrow acute wedge between opposing split lanes up to a smooth
+## concave U-shaped grass cove (zero outward pill bump into the park island!).
+func _append_split_gore_fillets(verts: PackedVector2Array, cols: PackedColorArray, r: Dictionary, lw: float, w_asphalt: float, border_extra: float, col: Color, shift: Vector2 = Vector2.ZERO) -> void:
+	var splits: Array = r.get("splits", [])
+	var cp = r.get("center_path", null)
+	if splits.is_empty() or cp == null:
+		return
+	var w_pass: float = w_asphalt + border_extra * 2.0
+	var hw_pass: float = w_pass * 0.5
+	var r_cove_asp: float = 0.85
+	# Inner edge separation gap = (lw + sep.x + sep.y) - w_asphalt
+	var target_c2c: float = w_asphalt + r_cove_asp * 2.0
+	for sp in splits:
+		var s0: float = float(sp.get("s0", 0.0))
+		var s1: float = float(sp.get("s1", 0.0))
+		var ramp: float = float(sp.get("ramp", 8.8))
+		var span: float = s1 - s0
+		if span < 6.0:
+			continue
+		var eff_ramp: float = minf(ramp, span * 0.48)
+		for is_start in [true, false]:
+			var s_anchor: float = s0 if is_start else s1
+			var s_nose: float = s_anchor
+			var step_dir: float = 0.2 if is_start else -0.2
+			var found := false
+			for k in int(ceil(eff_ramp / 0.2)):
+				var probe_s: float = s_anchor + step_dir * float(k)
+				var sep: Vector2 = RoadGeometry.split_offsets_at(splits, probe_s)
+				if lw + sep.x + sep.y >= target_c2c:
+					s_nose = probe_s
+					found = true
+					break
+			if not found:
+				continue
+			# Fill the solid wedge from s_anchor to s_nose between the two lane centerlines
+			# (outer edges are already drawn by lane ribbons; inner wedge becomes seamless asphalt/edge/shadow)
+			var wedge_steps: int = 8
+			for i in wedge_steps:
+				var sa: float = lerpf(s_anchor, s_nose, float(i) / float(wedge_steps))
+				var sb: float = lerpf(s_anchor, s_nose, float(i + 1) / float(wedge_steps))
+				var pa: Dictionary = cp.pose(sa)
+				var pb: Dictionary = cp.pose(sb)
+				var ra: Vector2 = Geo.right_of(pa.heading)
+				var rb: Vector2 = Geo.right_of(pb.heading)
+				var seqa: Vector2 = RoadGeometry.split_offsets_at(splits, sa)
+				var seqb: Vector2 = RoadGeometry.split_offsets_at(splits, sb)
+				var a_l: Vector2 = pa.pos - ra * (lw * 0.5 + seqa.x) + shift
+				var a_r: Vector2 = pa.pos + ra * (lw * 0.5 + seqa.y) + shift
+				var b_l: Vector2 = pb.pos - rb * (lw * 0.5 + seqb.x) + shift
+				var b_r: Vector2 = pb.pos + rb * (lw * 0.5 + seqb.y) + shift
+				_append_tri(verts, cols, a_l, a_r, b_r, col)
+				_append_tri(verts, cols, a_l, b_r, b_l, col)
+			# Smooth concave U-cove spandrels curving gently into both inner lane edges
+			var pn: Dictionary = cp.pose(s_nose)
+			var fwd: Vector2 = pn.heading * (1.0 if is_start else -1.0)
+			var rn: Vector2 = Geo.right_of(pn.heading)
+			var sep_n: Vector2 = RoadGeometry.split_offsets_at(splits, s_nose)
+			var c_l: Vector2 = pn.pos - rn * (lw * 0.5 + sep_n.x)
+			var c_r: Vector2 = pn.pos + rn * (lw * 0.5 + sep_n.y)
+			var m_n: Vector2 = (c_l + c_r) * 0.5
+			var half_inner: float = maxf(0.18, r_cove_asp - border_extra)
+			var c_cut: Vector2 = m_n + fwd * half_inner
+			var p_l_in: Vector2 = c_l + rn * hw_pass
+			var p_r_in: Vector2 = c_r - rn * hw_pass
+			# Anchor line slightly back toward s_anchor so zero hairline seam appears
+			var back_mid: Vector2 = m_n - fwd * 0.45 + shift
+			var arc_steps: int = 8
+			for s_i in arc_steps:
+				var t0: float = float(s_i) / float(arc_steps)
+				var t1: float = float(s_i + 1) / float(arc_steps)
+				# Semicircle bowing TOWARD back_mid (away from the grass island)
+				var q0: Vector2 = m_n + (p_l_in - m_n) * cos(PI * t0) - fwd * (half_inner * sin(PI * t0)) + shift
+				var q1: Vector2 = m_n + (p_l_in - m_n) * cos(PI * t1) - fwd * (half_inner * sin(PI * t1)) + shift
+				_append_tri(verts, cols, back_mid, q0, q1, col)
+			# Connect cove flanks smoothly to lane centers (eliminates thin side gaps)
+			var q_left: Vector2 = p_l_in + shift
+			var q_right: Vector2 = p_r_in + shift
+			_append_tri(verts, cols, c_l + shift, q_left, back_mid, col)
+			_append_tri(verts, cols, c_r + shift, back_mid, q_right, col)
+			_append_tri(verts, cols, m_n - fwd * 0.45 + shift, c_cut + shift - fwd * (half_inner * 2.0), q_left, col)
+			_append_tri(verts, cols, m_n - fwd * 0.45 + shift, q_right, c_cut + shift - fwd * (half_inner * 2.0), col)
+
+
+## Sample a lane sub-range [s0, s1] densely enough for silky circular-arc curves.
 func _sample_lane_range(lane, s0: float, s1: float, bleed_start: bool = false, bleed_end: bool = false, tuck_start: bool = false, tuck_end: bool = false) -> PackedVector2Array:
 	var a: float = clampf(s0, 0.0, lane.length)
 	var b: float = clampf(s1, 0.0, lane.length)
 	if b <= a + 0.05:
 		return PackedVector2Array()
-	var steps: int = maxi(4, int(ceil((b - a) / 2.2)))
+	var is_curved_lane: bool = (lane.path != null and lane.path.points.size() > 2)
+	var steps: int = maxi(8, int(ceil((b - a) / 0.72))) if is_curved_lane else maxi(2, int(ceil((b - a) / 4.0)))
 	var pts := PackedVector2Array()
 	if tuck_start and lane.from_node != null:
 		var h0: Vector2 = lane.heading_at(0.0)
-		pts.append(lane.point_at(0.0) - h0 * 1.35)
+		pts.append(lane.point_at(0.0) - h0 * 1.15)
 	if bleed_start:
 		var h_s: Vector2 = lane.heading_at(0.0)
 		pts.append(lane.point_at(0.0) - h_s * 110.0)
@@ -294,14 +480,13 @@ func _sample_lane_range(lane, s0: float, s1: float, bleed_start: bool = false, b
 		pts.append(lane.point_at(s))
 	if tuck_end and lane.to_node != null:
 		var h1: Vector2 = lane.heading_at(lane.length)
-		pts.append(lane.point_at(lane.length) + h1 * 1.35)
+		pts.append(lane.point_at(lane.length) + h1 * 1.15)
 	if bleed_end:
 		var h_e: Vector2 = lane.heading_at(lane.length)
 		pts.append(lane.point_at(lane.length) + h_e * 110.0)
 	return pts
 
 
-## Returns array of {"pts", "s0", "s1", "cap_s", "cap_e"} for ground or bridge segments of `lane`.
 func _lane_visual_segments(r: Dictionary, lane, prog: float, bridge_only: bool) -> Array:
 	var max_s: float = lane.length * clampf(prog, 0.0, 1.0)
 	if max_s < 0.2:
@@ -312,10 +497,12 @@ func _lane_visual_segments(r: Dictionary, lane, prog: float, bridge_only: bool) 
 	if not lane.has_bridge():
 		if bridge_only:
 			return []
-		var pts := _sample_lane_range(lane, 0.0, max_s, bleed_s, bleed_e, true, prog >= 0.99)
+		var ts: bool = lane.from_node != null
+		var te: bool = prog >= 0.99 and lane.to_node != null
+		var pts := _sample_lane_range(lane, 0.0, max_s, bleed_s, bleed_e, ts, te)
 		if pts.size() < 2:
 			return []
-		return [{"pts": pts, "s0": 0.0, "s1": max_s, "cap_s": lane.from_node != null, "cap_e": lane.to_node != null and prog >= 0.99}]
+		return [{"pts": pts, "s0": 0.0, "s1": max_s, "cap_s": ts, "cap_e": te}]
 
 	var spans: Array = lane.bridge_spans.duplicate()
 	spans.sort_custom(func(x, y): return float(x.s0) < float(y.s0))
@@ -333,18 +520,19 @@ func _lane_visual_segments(r: Dictionary, lane, prog: float, bridge_only: bool) 
 		for sp in spans:
 			var bs0: float = float(sp.s0)
 			var bs1: float = float(sp.s1)
-			var seg_end: float = minf(max_s, bs0 + 0.6)
+			var seg_end: float = minf(max_s, bs0 + 0.5)
 			if seg_end > cursor + 0.2:
 				var gpts := _sample_lane_range(lane, cursor, seg_end, bleed_s and cursor <= 0.01, false, cursor <= 0.01, false)
 				if gpts.size() >= 2:
 					out.append({"pts": gpts, "s0": cursor, "s1": seg_end, "cap_s": cursor <= 0.01 and lane.from_node != null, "cap_e": false})
-			cursor = maxf(cursor, bs1 - 0.6)
+			cursor = maxf(cursor, bs1 - 0.5)
 			if cursor >= max_s:
 				break
 		if max_s > cursor + 0.2:
-			var tail_pts := _sample_lane_range(lane, cursor, max_s, false, bleed_e, false, prog >= 0.99)
+			var te_b: bool = prog >= 0.99 and lane.to_node != null
+			var tail_pts := _sample_lane_range(lane, cursor, max_s, false, bleed_e, false, te_b)
 			if tail_pts.size() >= 2:
-				out.append({"pts": tail_pts, "s0": cursor, "s1": max_s, "cap_s": false, "cap_e": lane.to_node != null and prog >= 0.99})
+				out.append({"pts": tail_pts, "s0": cursor, "s1": max_s, "cap_s": false, "cap_e": te_b})
 	return out
 
 
@@ -352,18 +540,19 @@ func _rebuild_road_meshes(world) -> void:
 	var box: float = world.tuning.box_size
 	var half: float = box * 0.5
 	var lw: float = box * 0.5
-	var w_asphalt: float = lw + 0.32 # 3.52 -> seamless overlap erases inner curb seam when snapped!
-	var w_curb: float = w_asphalt + 2.15 # 5.60
-	var w_shadow: float = w_curb + 0.35 # 5.95
-	var sh := Vector2(0.4, 0.65)
+	var w_asphalt: float = lw + 0.18 # slight overlap erases interior seam when 2-way lanes touch
+	var edge_extra: float = 0.16 # ultra-slim hairline shoulder per side
+	var sh_extra: float = 0.28 # soft shadow fringe
+	var w_edge: float = w_asphalt + edge_extra * 2.0
+	var w_shadow: float = w_asphalt + sh_extra * 2.0
+	var sh := Vector2(0.28, 0.42)
 
 	var gv := PackedVector2Array()
 	var gc := PackedColorArray()
 	var bv := PackedVector2Array()
 	var bc := PackedColorArray()
 
-	# Gather lane visual segments per corridor once
-	var ground_segs: Array = [] # {road, lane, seg, prog}
+	var ground_segs: Array = []
 	var bridge_segs: Array = []
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
@@ -375,41 +564,69 @@ func _rebuild_road_meshes(world) -> void:
 			for bseg in _lane_visual_segments(r, l, prog, true):
 				bridge_segs.append({"road": r, "lane": l, "seg": bseg, "prog": prog})
 
+	# Pre-collect swept cubic movement ribbons for pure 1-way forks/merges
+	var fork_ribbons: Array = []
+	for n in world.intersections:
+		if not n.is_free_fork():
+			continue
+		for fa in n.arms:
+			if fa.one_way == 1 or fa.is_median:
+				continue
+			for ta in n.arms:
+				if ta == fa or ta.one_way == -1:
+					continue
+				var mov = n.movement(fa.index, ta.index)
+				if mov != null and mov.points.size() >= 2:
+					fork_ribbons.append(mov.points)
+
 	# === GROUND MESH ===
-	# G1. Ground shadows
+	# G1. Soft drop shadows
 	for item in ground_segs:
 		var s: Dictionary = item.seg
-		_append_ribbon_tris(gv, gc, s.pts, w_shadow, CURB_SHADOW, bool(s.cap_s), bool(s.cap_e), sh)
+		_append_ribbon_tris(gv, gc, s.pts, w_shadow, ROAD_SHADOW, bool(s.cap_s), bool(s.cap_e), sh)
+	for fpts in fork_ribbons:
+		_append_ribbon_tris(gv, gc, fpts, w_shadow, ROAD_SHADOW, true, true, sh)
+	for r in world.roads:
+		if not r.get("splits", []).is_empty():
+			_append_split_gore_fillets(gv, gc, r, lw, w_asphalt, sh_extra, ROAD_SHADOW, sh)
 	for n in world.intersections:
-		var nr: float = half * (1.28 if n.is_tappable() else (0.90 if n.is_free_fork() else 1.02))
-		_append_disc(gv, gc, n.pos + sh, nr + 0.6, 20, CURB_SHADOW)
+		_append_junction_silhouette(gv, gc, n, lw, w_asphalt, sh_extra, ROAD_SHADOW, sh)
 
-	# G2. Raised cream curbs (inner seam automatically erased by G3 asphalt where snapped!)
+	# G2. Subtle slim shoulder hairline
 	for item in ground_segs:
 		var s: Dictionary = item.seg
-		_append_ribbon_tris(gv, gc, s.pts, w_curb, CURB, bool(s.cap_s), bool(s.cap_e))
+		_append_ribbon_tris(gv, gc, s.pts, w_edge, ROAD_EDGE, bool(s.cap_s), bool(s.cap_e))
+	for fpts in fork_ribbons:
+		_append_ribbon_tris(gv, gc, fpts, w_edge, ROAD_EDGE, true, true)
+	for r in world.roads:
+		if not r.get("splits", []).is_empty():
+			_append_split_gore_fillets(gv, gc, r, lw, w_asphalt, edge_extra, ROAD_EDGE)
 	for n in world.intersections:
-		var col := Color("e6c8a8") if n.historic else CURB
-		var nr: float = half * (1.28 if n.is_tappable() else (0.90 if n.is_free_fork() else 1.02))
-		_append_disc(gv, gc, n.pos, nr + 0.5, 22, col)
+		var edge_col: Color = Color("e0c2a2") if n.historic else ROAD_EDGE
+		_append_junction_silhouette(gv, gc, n, lw, w_asphalt, edge_extra, edge_col)
 
-	# G3. Ground asphalt surface
+	# G3. Flat slate asphalt surface
 	for item in ground_segs:
 		var l = item.lane
 		var s: Dictionary = item.seg
 		var acol: Color = ASPHALT_EXPRESS if l.speed_mult > 1.0 else ASPHALT
 		_append_ribbon_tris(gv, gc, s.pts, w_asphalt, acol, bool(s.cap_s), bool(s.cap_e))
+	for fpts in fork_ribbons:
+		_append_ribbon_tris(gv, gc, fpts, w_asphalt, ASPHALT, true, true)
+	for r in world.roads:
+		if not r.get("splits", []).is_empty():
+			_append_split_gore_fillets(gv, gc, r, lw, w_asphalt, 0.0, ASPHALT)
 	for n in world.intersections:
-		var ncol := Color("6e5d52") if n.historic else ASPHALT
-		var nr: float = half * (1.24 if n.is_tappable() else (0.86 if n.is_free_fork() else 0.92))
-		_append_disc(gv, gc, n.pos, nr, 22, ncol)
+		var ncol: Color = Color("6e5d52") if n.historic else ASPHALT
+		_append_junction_silhouette(gv, gc, n, lw, w_asphalt, 0.0, ncol)
 		if n.historic:
+			var hr: float = half * 1.08
 			for i in 24:
 				var a0 := TAU * float(i) / 24.0
 				var a1 := TAU * float(i + 1) / 24.0
-				_append_line_quad(gv, gc, n.pos + Vector2.from_angle(a0) * nr, n.pos + Vector2.from_angle(a1) * nr, 0.42, Color("d49b6a"))
+				_append_line_quad(gv, gc, n.pos + Vector2.from_angle(a0) * hr, n.pos + Vector2.from_angle(a1) * hr, 0.34, Color("d49b6a"))
 
-	# G4. Static ground lane markings (snapped dashed centerline, split/1-way chevrons, Express shoulders)
+	# G4. Subtle flat vector lane markings
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
 		var ab = r.lane_ab
@@ -418,14 +635,16 @@ func _rebuild_road_meshes(world) -> void:
 		var is_express: bool = (ab != null and ab.speed_mult > 1.0)
 		var dash_col: Color = LANE_LINE_EXPRESS if is_express else LANE_LINE
 		var is_solo: bool = (ba == null or ba.one_way_closed)
-		var pad_a: float = (half + 3.0) if (r.a != null and r.a.is_tappable()) else ((half + 1.0) if r.a != null else 0.0)
-		var pad_b: float = (half + 3.0) if (r.b != null and r.b.is_tappable()) else ((half + 1.0) if r.b != null else 0.0)
+		var pad_a: float = (half + 3.2) if (r.a != null and r.a.is_tappable()) else ((half + 1.4) if r.a != null else 0.0)
+		var pad_b: float = (half + 3.2) if (r.b != null and r.b.is_tappable()) else ((half + 1.4) if r.b != null else 0.0)
 
 		if is_solo:
 			if ab != null:
-				_append_lane_chevrons_ground(gv, gc, ab, 2.2, ab.length * prog - 2.0, ARROW_COL)
+				var ch_start: float = 4.0 if (ab.from_node != null and ab.from_node.is_tappable()) else 2.2
+				var ch_end_pad: float = 4.6 if (ab.to_node != null and ab.to_node.is_tappable()) else (3.4 if (ab.to_node != null and ab.to_node.control == Ctl.MERGE) else 2.0)
+				_append_lane_chevrons_ground(gv, gc, ab, ch_start, ab.length * prog - ch_end_pad, ARROW_COL)
 				if is_express:
-					_append_lane_shoulders(gv, gc, ab, w_asphalt * 0.42, true, true, 1.2, ab.length * prog - 1.2, r.b == null and prog >= 0.999 and float(r.get("offscreen_tail", 0.0)) > 0.0, ab.is_entry(), ab.is_exit())
+					_append_lane_shoulders(gv, gc, ab, w_asphalt * 0.42, true, true, 1.0, ab.length * prog - 1.0, r.b == null and prog >= 0.999 and float(r.get("offscreen_tail", 0.0)) > 0.0, ab.is_entry(), ab.is_exit())
 		elif r.has("center_path") and not bool(r.get("median_bridge", false)):
 			var cp = r.center_path
 			var s_from: float = pad_a
@@ -434,45 +653,42 @@ func _rebuild_road_meshes(world) -> void:
 				var dist: float = s_from
 				while dist < s_to:
 					var sep: Vector2 = RoadGeometry.split_offsets_at(splits, dist) if not splits.is_empty() else Vector2.ZERO
-					if sep.x + sep.y <= 0.15:
+					if sep.x + sep.y <= 0.12:
 						var p0: Vector2 = cp.pose(dist).pos
-						var p1: Vector2 = cp.pose(minf(dist + 1.7, s_to)).pos
-						_append_line_quad(gv, gc, p0, p1, 0.28, dash_col)
+						var p1: Vector2 = cp.pose(minf(dist + 1.45, s_to)).pos
+						_append_line_quad(gv, gc, p0, p1, 0.18, dash_col)
 					dist += 3.2
-				# Offscreen bleed centerline dashes
 				if r.b == null and prog >= 0.999 and float(r.get("offscreen_tail", 0.0)) > 0.0 and cp.points.size() >= 2:
 					var lp: Vector2 = cp.points[cp.points.size() - 1]
 					var pp: Vector2 = cp.points[cp.points.size() - 2]
 					var td := (lp - pp).normalized()
 					var ext := maxf(0.0, dist - s_to)
 					while ext < 108.0:
-						_append_line_quad(gv, gc, lp + td * ext, lp + td * minf(ext + 1.7, 108.0), 0.28, dash_col)
+						_append_line_quad(gv, gc, lp + td * ext, lp + td * minf(ext + 1.45, 108.0), 0.18, dash_col)
 						ext += 3.2
-			# Static chevrons along split portions of both opposing carriageways
 			if not splits.is_empty():
 				_append_split_chevrons(gv, gc, ab, cp, splits, ARROW_COL, true)
 				_append_split_chevrons(gv, gc, ba, cp, splits, ARROW_COL, false)
-			# Express lane static white shoulders on both lanes
 			if is_express:
 				var has_tail: bool = (r.b == null and prog >= 0.999 and float(r.get("offscreen_tail", 0.0)) > 0.0)
-				_append_lane_shoulders(gv, gc, ab, w_asphalt * 0.42, not splits.is_empty(), true, 1.4, ab.length * prog - 1.4, has_tail, false, ab.is_exit())
-				_append_lane_shoulders(gv, gc, ba, w_asphalt * 0.42, not splits.is_empty(), true, 1.4, ba.length * prog - 1.4, has_tail, ba.is_entry(), false)
+				_append_lane_shoulders(gv, gc, ab, w_asphalt * 0.42, not splits.is_empty(), true, 1.2, ab.length * prog - 1.2, has_tail, false, ab.is_exit())
+				_append_lane_shoulders(gv, gc, ba, w_asphalt * 0.42, not splits.is_empty(), true, 1.2, ba.length * prog - 1.2, has_tail, ba.is_entry(), false)
 
-	# Static painted yield triangles on secondary ramp arm of every Ctl.MERGE zipper merge
+	# Static painted yield triangles on secondary ramp arm of Ctl.MERGE zipper merges
 	for n in world.intersections:
 		if n.control == Ctl.MERGE and n.yield_arm >= 0 and n.yield_arm < n.arms.size():
 			var yarm = n.arms[n.yield_arm]
-			var in_dir: Vector2 = -yarm.dir # travel direction entering merge
+			var in_dir: Vector2 = -yarm.dir
 			var side: Vector2 = Geo.right_of(in_dir)
-			var base: Vector2 = yarm.in_point - in_dir * 0.85
+			var base: Vector2 = yarm.in_point - in_dir * 0.72
 			for k in [-1, 0, 1]:
-				var tc: Vector2 = base + side * (float(k) * 0.88)
-				var tip: Vector2 = tc + in_dir * 0.56
-				var bl: Vector2 = tc - in_dir * 0.32 - side * 0.32
-				var br: Vector2 = tc - in_dir * 0.32 + side * 0.32
-				_append_tri(gv, gc, tip, bl, br, Color(1.0, 1.0, 1.0, 0.78))
+				var tc: Vector2 = base + side * (float(k) * 0.72)
+				var tip: Vector2 = tc + in_dir * 0.46
+				var bl: Vector2 = tc - in_dir * 0.26 - side * 0.26
+				var br: Vector2 = tc - in_dir * 0.26 + side * 0.26
+				_append_tri(gv, gc, tip, bl, br, Color(1.0, 1.0, 1.0, 0.72))
 
-	# G5. Zebra crosswalks on outer tappable light arms only (skip median arms & out-only arms)
+	# G5. Compact clean crosswalks on outer tappable light arms only
 	for n in world.intersections:
 		if not n.is_tappable() or n.arms.size() < 3:
 			continue
@@ -481,46 +697,42 @@ func _rebuild_road_meshes(world) -> void:
 				continue
 			var along: Vector2 = arm.dir
 			var across: Vector2 = Geo.right_of(along)
-			var base: Vector2 = n.pos + along * (n.half + 1.85)
+			var base: Vector2 = n.pos + along * (n.half + 1.48)
 			var lo := -1 if arm.one_way != 0 else -2
 			var hi := 2 if arm.one_way != 0 else 3
 			for k in range(lo, hi):
-				var p: Vector2 = base + across * (k * 1.1)
-				_append_line_quad(gv, gc, p - along * 0.44, p + along * 0.44, 0.42, Color(1, 1, 1, 0.62))
+				var p: Vector2 = base + across * (float(k) * 0.88)
+				_append_line_quad(gv, gc, p - along * 0.36, p + along * 0.36, 0.30, Color(1, 1, 1, 0.46))
 
 	# === BRIDGE MESH ===
-	var b_sh := Vector2(1.25, 1.85)
-	# B1. Deep cast shadow falling over underlying ground roads & cars
+	var b_sh := Vector2(1.05, 1.55)
 	for item in bridge_segs:
 		var s: Dictionary = item.seg
-		_append_ribbon_tris(bv, bc, s.pts, w_asphalt + 1.65, BRIDGE_SHADOW, false, false, b_sh)
-	# B2. Concrete parapet / guardrails + abutment caps
+		_append_ribbon_tris(bv, bc, s.pts, w_asphalt + 1.25, BRIDGE_SHADOW, false, false, b_sh)
 	for item in bridge_segs:
 		var s: Dictionary = item.seg
-		_append_ribbon_tris(bv, bc, s.pts, w_asphalt + 1.55, BRIDGE_RAIL, false, false)
-		_append_ribbon_tris(bv, bc, s.pts, w_asphalt + 1.10, BRIDGE_DECK_RIM, false, false)
+		_append_ribbon_tris(bv, bc, s.pts, w_asphalt + 1.15, BRIDGE_RAIL, false, false)
+		_append_ribbon_tris(bv, bc, s.pts, w_asphalt + 0.76, BRIDGE_DECK_RIM, false, false)
 		var pts: PackedVector2Array = s.pts
 		if pts.size() >= 2:
 			var d0 := (pts[1] - pts[0]).normalized()
-			var r0 := Geo.right_of(d0) * (w_asphalt * 0.5 + 0.68)
-			_append_line_quad(bv, bc, pts[0] - r0, pts[0] + r0, 0.72, Color("c4c8cf"))
+			var r0 := Geo.right_of(d0) * (w_asphalt * 0.5 + 0.48)
+			_append_line_quad(bv, bc, pts[0] - r0, pts[0] + r0, 0.52, Color("b8bec8"))
 			var npts := pts.size()
 			var d1 := (pts[npts - 1] - pts[npts - 2]).normalized()
-			var r1 := Geo.right_of(d1) * (w_asphalt * 0.5 + 0.68)
-			_append_line_quad(bv, bc, pts[npts - 1] - r1, pts[npts - 1] + r1, 0.72, Color("c4c8cf"))
-	# B3. Bridge deck asphalt
+			var r1 := Geo.right_of(d1) * (w_asphalt * 0.5 + 0.48)
+			_append_line_quad(bv, bc, pts[npts - 1] - r1, pts[npts - 1] + r1, 0.52, Color("b8bec8"))
 	for item in bridge_segs:
 		var l = item.lane
 		var s: Dictionary = item.seg
 		var bcol: Color = ASPHALT_EXPRESS if l.speed_mult > 1.0 else ASPHALT_BRIDGE
 		_append_ribbon_tris(bv, bc, s.pts, w_asphalt, bcol, false, false)
-	# B4. Bridge deck static markings
 	for item in bridge_segs:
 		var l = item.lane
 		var s: Dictionary = item.seg
 		var s0: float = float(s.s0)
 		var s1: float = float(s.s1)
-		_append_chevrons_in_range(bv, bc, l, s0 + 1.6, s1 - 1.6, ARROW_COL)
+		_append_chevrons_in_range(bv, bc, l, s0 + 1.4, s1 - 1.4, ARROW_COL)
 
 	var gmesh := ArrayMesh.new()
 	if gv.size() >= 3:
@@ -544,31 +756,31 @@ func _rebuild_road_meshes(world) -> void:
 func _append_lane_chevrons_ground(verts: PackedVector2Array, cols: PackedColorArray, lane, s_from: float, s_to: float, col: Color) -> void:
 	if s_to <= s_from + 1.0:
 		return
-	var dist: float = s_from + 2.0
+	var dist: float = s_from
 	while dist < s_to:
-		if not lane.is_elevated_at(dist) and not lane.is_elevated_at(dist - 2.2) and not lane.is_elevated_at(dist + 2.2):
+		if not lane.is_elevated_at(dist) and not lane.is_elevated_at(dist - 1.8) and not lane.is_elevated_at(dist + 1.8):
 			var pose: Dictionary = lane.pose_at(dist)
 			var d: Vector2 = pose.heading
 			var side: Vector2 = Geo.right_of(d)
 			var c: Vector2 = pose.pos
-			_append_line_quad(verts, cols, c - d * 0.65 - side * 0.78, c + d * 0.55, 0.30, col)
-			_append_line_quad(verts, cols, c - d * 0.65 + side * 0.78, c + d * 0.55, 0.30, col)
-		dist += 7.0
+			_append_line_quad(verts, cols, c - d * 0.45 - side * 0.50, c + d * 0.38, 0.20, col)
+			_append_line_quad(verts, cols, c - d * 0.45 + side * 0.50, c + d * 0.38, 0.20, col)
+		dist += 8.2
 
 
 func _append_chevrons_in_range(verts: PackedVector2Array, cols: PackedColorArray, lane, s_from: float, s_to: float, col: Color) -> void:
 	if s_to <= s_from + 1.0:
 		return
 	var span: float = s_to - s_from
-	var count: int = maxi(1, int(span / 6.8))
+	var count: int = maxi(1, int(span / 7.2))
 	for i in count:
 		var dist: float = s_from + span * (float(i) + 0.5) / float(count)
 		var pose: Dictionary = lane.pose_at(dist)
 		var d: Vector2 = pose.heading
 		var side: Vector2 = Geo.right_of(d)
 		var c: Vector2 = pose.pos
-		_append_line_quad(verts, cols, c - d * 0.65 - side * 0.78, c + d * 0.55, 0.30, col)
-		_append_line_quad(verts, cols, c - d * 0.65 + side * 0.78, c + d * 0.55, 0.30, col)
+		_append_line_quad(verts, cols, c - d * 0.45 - side * 0.50, c + d * 0.38, 0.20, col)
+		_append_line_quad(verts, cols, c - d * 0.45 + side * 0.50, c + d * 0.38, 0.20, col)
 
 
 func _append_split_chevrons(verts: PackedVector2Array, cols: PackedColorArray, lane, cp, splits: Array, col: Color, is_ab: bool) -> void:
@@ -582,25 +794,25 @@ func _append_split_chevrons(verts: PackedVector2Array, cols: PackedColorArray, l
 		var total: float = float(cp.length)
 		var ls0: float = s0 if is_ab else (total - s1)
 		var ls1: float = s1 if is_ab else (total - s0)
-		var count: int = maxi(2, int((ls1 - ls0) / 7.5))
+		var count: int = maxi(2, int((ls1 - ls0) / 8.0))
 		for i in count:
 			var s: float = lerpf(ls0, ls1, (float(i) + 0.5) / float(count))
 			var cs: float = s if is_ab else (total - s)
 			var sep: Vector2 = RoadGeometry.split_offsets_at(splits, cs)
-			if sep.x + sep.y < 1.2:
+			if sep.x + sep.y < 1.8:
 				continue
 			var pose: Dictionary = lane.pose_at(clampf(s, 1.5, lane.length - 1.5))
 			var d: Vector2 = pose.heading
 			var side: Vector2 = Geo.right_of(d)
 			var c: Vector2 = pose.pos
-			_append_line_quad(verts, cols, c - d * 0.65 - side * 0.76, c + d * 0.55, 0.30, col)
-			_append_line_quad(verts, cols, c - d * 0.65 + side * 0.76, c + d * 0.55, 0.30, col)
+			_append_line_quad(verts, cols, c - d * 0.45 - side * 0.50, c + d * 0.38, 0.20, col)
+			_append_line_quad(verts, cols, c - d * 0.45 + side * 0.50, c + d * 0.38, 0.20, col)
 
 
 func _append_lane_shoulders(verts: PackedVector2Array, cols: PackedColorArray, lane, off: float, draw_left: bool, draw_right: bool, s_lo: float, s_hi: float, bleed: bool, bleed_start: bool, bleed_end: bool) -> void:
 	if lane == null or s_hi <= s_lo + 0.5:
 		return
-	var steps: int = 24
+	var steps: int = 36
 	var prev_l := Vector2.ZERO
 	var prev_r := Vector2.ZERO
 	var has_prev := false
@@ -612,9 +824,9 @@ func _append_lane_shoulders(verts: PackedVector2Array, cols: PackedColorArray, l
 		var rp: Vector2 = pose.pos + rgt
 		if has_prev and not lane.is_elevated_at(s):
 			if draw_left:
-				_append_line_quad(verts, cols, prev_l, lp, 0.24, LANE_LINE_EXPRESS)
+				_append_line_quad(verts, cols, prev_l, lp, 0.18, LANE_LINE_EXPRESS)
 			if draw_right:
-				_append_line_quad(verts, cols, prev_r, rp, 0.24, LANE_LINE_EXPRESS)
+				_append_line_quad(verts, cols, prev_r, rp, 0.18, LANE_LINE_EXPRESS)
 		prev_l = lp
 		prev_r = rp
 		has_prev = true
@@ -623,18 +835,18 @@ func _append_lane_shoulders(verts: PackedVector2Array, cols: PackedColorArray, l
 		var h_end: Vector2 = lane.heading_at(lane.length)
 		var r_end: Vector2 = Geo.right_of(h_end) * off
 		if draw_left:
-			_append_line_quad(verts, cols, prev_l, p_end + h_end * 108.0 - r_end, 0.24, LANE_LINE_EXPRESS)
+			_append_line_quad(verts, cols, prev_l, p_end + h_end * 108.0 - r_end, 0.18, LANE_LINE_EXPRESS)
 		if draw_right:
-			_append_line_quad(verts, cols, prev_r, p_end + h_end * 108.0 + r_end, 0.24, LANE_LINE_EXPRESS)
+			_append_line_quad(verts, cols, prev_r, p_end + h_end * 108.0 + r_end, 0.18, LANE_LINE_EXPRESS)
 	if bleed and bleed_start:
 		var p0: Vector2 = lane.point_at(0.0)
 		var h0: Vector2 = lane.heading_at(0.0)
 		var r0: Vector2 = Geo.right_of(h0) * off
 		var p_far: Vector2 = p0 - h0 * 108.0
 		if draw_left:
-			_append_line_quad(verts, cols, p_far - r0, p0 - r0, 0.24, LANE_LINE_EXPRESS)
+			_append_line_quad(verts, cols, p_far - r0, p0 - r0, 0.18, LANE_LINE_EXPRESS)
 		if draw_right:
-			_append_line_quad(verts, cols, p_far + r0, p0 + r0, 0.24, LANE_LINE_EXPRESS)
+			_append_line_quad(verts, cols, p_far + r0, p0 + r0, 0.18, LANE_LINE_EXPRESS)
 
 
 func _ensure_meshes(world) -> void:
@@ -655,7 +867,6 @@ func draw_ground_roads(ci: CanvasItem, world, clock: float) -> void:
 
 	var box: float = world.tuning.box_size
 	var half: float = box * 0.5
-	# Dynamic-only overlays: stub caps, freight cues, loading bays, link conduits
 	for r in world.roads:
 		var prog := float(_road_anim.get(r.index, 1.0))
 		if not bool(r.get("one_way", false)) and r.lane_ab.loading_bay:
@@ -665,9 +876,9 @@ func draw_ground_roads(ci: CanvasItem, world, clock: float) -> void:
 			var is_freight: bool = r.lane_ba != null and r.lane_ba.freight_corridor
 			if not is_extended:
 				var ed: Vector2 = r.get("end_dir", r.dir)
-				var side := Geo.right_of(ed) * (half + 0.45)
+				var side := Geo.right_of(ed) * (half + 0.32)
 				var edge_col := Color("f08a24") if is_freight else Color("d8ddd0")
-				ci.draw_line(r.p_b - side, r.p_b + side, edge_col, 0.65)
+				ci.draw_line(r.p_b - side, r.p_b + side, edge_col, 0.55)
 			elif is_freight and r.has("center_path"):
 				var pulse := 0.65 + 0.35 * sin(clock * 5.0)
 				var es: float = float(r.get("expand_s", r.center_path.length))
@@ -675,19 +886,19 @@ func draw_ground_roads(ci: CanvasItem, world, clock: float) -> void:
 					var pose: Dictionary = r.center_path.pose(es * frac)
 					var inward: Vector2 = -pose.heading
 					var side := Geo.right_of(inward) * (half * 0.52)
-					ci.draw_line(pose.pos - inward * 1.1 - side, pose.pos + inward * 0.9, Color("ffaa33", pulse), 0.52)
-					ci.draw_line(pose.pos - inward * 1.1 + side, pose.pos + inward * 0.9, Color("ffaa33", pulse), 0.52)
+					ci.draw_line(pose.pos - inward * 1.0 - side, pose.pos + inward * 0.8, Color("ffaa33", pulse), 0.44)
+					ci.draw_line(pose.pos - inward * 1.0 + side, pose.pos + inward * 0.8, Color("ffaa33", pulse), 0.44)
 
 	for gw in world.green_wave_links:
 		var a: Vector2 = world.intersections[gw.a].pos
 		var b: Vector2 = world.intersections[gw.b].pos
 		var col := Color(0.2, 0.9, 0.55, 0.45 + 0.25 * sin(clock * 4.0))
-		ci.draw_line(a, b, col, 0.55)
+		ci.draw_line(a, b, col, 0.45)
 	for cw in world.crossed_wire_links:
 		var a: Vector2 = world.intersections[cw.a].pos
 		var b: Vector2 = world.intersections[cw.b].pos
 		var col := Color(0.95, 0.35, 0.25, 0.5 + 0.3 * sin(clock * 6.0))
-		ci.draw_line(a, b, col, 0.6)
+		ci.draw_line(a, b, col, 0.5)
 
 
 func draw_bridge_roads(ci: CanvasItem, world) -> void:
@@ -701,18 +912,18 @@ func _draw_loading_bays(ci: CanvasItem, world, r: Dictionary) -> void:
 		if h.lane == r.lane_ab or h.lane == r.lane_ba:
 			var pose: Dictionary = h.lane.pose_at(h.lane_s)
 			var bay_p: Vector2 = pose.pos + Geo.right_of(pose.heading) * (world.tuning.box_size * 0.48)
-			ci.draw_circle(bay_p, 2.3, ASPHALT_DARK)
-			ci.draw_arc(bay_p, 2.3, 0.0, TAU, 16, Color("d4a84f"), 0.22)
+			ci.draw_circle(bay_p, 1.9, ASPHALT_DARK)
+			ci.draw_arc(bay_p, 1.9, 0.0, TAU, 16, Color("d4a84f"), 0.18)
 
 
 func draw_trees(ci: CanvasItem, clock: float) -> void:
 	for t in _trees:
-		var sway := Vector2(sin(clock * 1.4 + t.pos.x * 0.3) * 0.12, 0.0)
-		var base := Color("6fa863").lerp(Color("4e8a4c"), t.shade)
-		var top := base.lightened(0.16)
-		ci.draw_circle(t.pos + Vector2(0.55, 0.7), t.r * 1.05, Color(0.12, 0.18, 0.12, 0.18))
+		var sway := Vector2(sin(clock * 1.4 + t.pos.x * 0.3) * 0.08, 0.0)
+		var base := Color("76ac6a").lerp(Color("548f52"), t.shade)
+		var top := base.lightened(0.14)
+		ci.draw_circle(t.pos + Vector2(0.35, 0.48), t.r * 1.02, Color(0.12, 0.18, 0.12, 0.13))
 		ci.draw_circle(t.pos + sway, t.r, base)
-		ci.draw_circle(t.pos + sway + Vector2(-t.r * 0.2, -t.r * 0.22), t.r * 0.62, top)
+		ci.draw_circle(t.pos + sway + Vector2(-t.r * 0.18, -t.r * 0.20), t.r * 0.58, top)
 
 
 func draw_houses(ci: CanvasItem, world, clock: float, offset: Vector2, ppu: float, cars = null) -> void:
@@ -734,61 +945,60 @@ func draw_houses(ci: CanvasItem, world, clock: float, offset: Vector2, ppu: floa
 		if h.burst or h.surge_timer > 0.0:
 			var pulse := 0.5 + 0.5 * sin(clock * 8.0)
 			var k := 1.0 - clampf(h.surge_timer / 5.0, 0.0, 1.0)
-			ci.draw_arc(c, 4.3, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.15), 24, Color(1.0, 0.52, 0.2, 0.65 + 0.35 * pulse), 0.55)
+			ci.draw_arc(c, 3.6, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.15), 24, Color(1.0, 0.52, 0.2, 0.65 + 0.35 * pulse), 0.48)
 
 
 func _draw_parking_lot(ci: CanvasItem, c: Vector2, t: Vector2, h, clock: float, offset: Vector2, ppu: float, cars = null) -> void:
 	var cap: int = clampi(int(h.capacity), 3, 5)
 	var lot_w: float = 1.65 * float(cap) + 0.9
 	var lot_h: float = 4.6
-	var frame := Transform2D(t * 1.15, Geo.right_of(t) * 1.15, c)
+	var frame := Transform2D(t * LOT_SCALE, Geo.right_of(t) * LOT_SCALE, c)
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 
 	if h.burst_timer > 0.0:
 		var pulse := 0.5 + 0.5 * sin(clock * 12.0)
 		var k := 1.0 - clampf(h.burst_timer / 3.0, 0.0, 1.0)
-		ci.draw_arc(c, lot_w * 0.68, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.08), 28, Color("ffbe33", 0.72 + 0.28 * pulse), 0.58)
+		ci.draw_arc(c, lot_w * 0.60, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.08), 28, Color("ffbe33", 0.72 + 0.28 * pulse), 0.50)
 
 	ci.draw_set_transform_matrix(base * frame)
-	# Entry driveway apron + blue 'P' badge (dual-side drive-through aprons kiss both split curbs!)
 	if h.is_island:
-		ci.draw_rect(Rect2(-1.35, -4.10, 2.7, 2.10), Color("d5d3ca"))
-		ci.draw_rect(Rect2(-1.35, 2.0, 2.7, 2.10), Color("d5d3ca"))
-		for sy in [-2.85, 2.85]:
-			ci.draw_circle(Vector2(0.0, sy), 0.68, Color("2e77c9"))
-			ci.draw_line(Vector2(-0.22, sy + 0.38), Vector2(-0.22, sy - 0.36), Color.WHITE, 0.18)
-			ci.draw_arc(Vector2(0.02, sy - 0.16), 0.22, -PI * 0.5, PI * 0.5, 10, Color.WHITE, 0.16)
-			ci.draw_line(Vector2(-0.22, sy - 0.36), Vector2(0.02, sy - 0.36), Color.WHITE, 0.16)
-			ci.draw_line(Vector2(-0.22, sy + 0.06), Vector2(0.02, sy + 0.06), Color.WHITE, 0.16)
+		ci.draw_rect(Rect2(-1.25, -4.15, 2.5, 2.1), Color("d5d8ce"))
+		ci.draw_rect(Rect2(-1.25, 2.05, 2.5, 2.1), Color("d5d8ce"))
+		for sy in [-3.08, 3.08]:
+			ci.draw_circle(Vector2(0.0, sy), 0.64, Color("2e77c9"))
+			ci.draw_line(Vector2(-0.20, sy + 0.34), Vector2(-0.20, sy - 0.34), Color.WHITE, 0.16)
+			ci.draw_arc(Vector2(0.02, sy - 0.14), 0.20, -PI * 0.5, PI * 0.5, 10, Color.WHITE, 0.15)
+			ci.draw_line(Vector2(-0.20, sy - 0.34), Vector2(0.02, sy - 0.34), Color.WHITE, 0.15)
+			ci.draw_line(Vector2(-0.20, sy + 0.06), Vector2(0.02, sy + 0.06), Color.WHITE, 0.15)
 	else:
-		ci.draw_rect(Rect2(-1.35, -3.55, 2.7, 1.55), Color("d5d3ca"))
-		ci.draw_circle(Vector2(0.0, -2.8), 0.68, Color("2e77c9"))
-		ci.draw_line(Vector2(-0.22, -2.42), Vector2(-0.22, -3.16), Color.WHITE, 0.18)
-		ci.draw_arc(Vector2(0.02, -2.96), 0.22, -PI * 0.5, PI * 0.5, 10, Color.WHITE, 0.16)
-		ci.draw_line(Vector2(-0.22, -3.16), Vector2(0.02, -3.16), Color.WHITE, 0.16)
-		ci.draw_line(Vector2(-0.22, -2.74), Vector2(0.02, -2.74), Color.WHITE, 0.16)
+		ci.draw_rect(Rect2(-1.25, -3.75, 2.5, 1.75), Color("d5d8ce"))
+		ci.draw_circle(Vector2(0.0, -3.05), 0.64, Color("2e77c9"))
+		ci.draw_line(Vector2(-0.20, -2.71), Vector2(-0.20, -3.39), Color.WHITE, 0.16)
+		ci.draw_arc(Vector2(0.02, -3.19), 0.20, -PI * 0.5, PI * 0.5, 10, Color.WHITE, 0.15)
+		ci.draw_line(Vector2(-0.20, -3.39), Vector2(0.02, -3.39), Color.WHITE, 0.15)
+		ci.draw_line(Vector2(-0.20, -2.99), Vector2(0.02, -2.99), Color.WHITE, 0.15)
 
 	var hw := lot_w * 0.5
 	var hh := lot_h * 0.5
-	ci.draw_rect(Rect2(-hw + 0.25, -hh + 0.32, lot_w, lot_h), Color(0.12, 0.15, 0.14, 0.22))
-	var rim_col := Color("ebe7dc")
+	ci.draw_rect(Rect2(-hw + 0.22, -hh + 0.28, lot_w, lot_h), Color(0.12, 0.15, 0.14, 0.16))
+	var rim_col := Color("cfd6c4")
 	if h.lot_state == House.LotState.FULL or h.burst_timer > 0.0:
 		rim_col = Color("f0a830")
 	elif h.lot_state == House.LotState.RELEASING:
 		rim_col = Color("48b8d0")
 	elif h.lot_state == House.LotState.FILLING or h.can_manual_release():
 		rim_col = Color("34b87a")
-	ci.draw_rect(Rect2(-hw - 0.28, -hh - 0.28, lot_w + 0.56, lot_h + 0.56), rim_col)
-	ci.draw_rect(Rect2(-hw, -hh, lot_w, lot_h), Color("4c525e"))
+	ci.draw_rect(Rect2(-hw - 0.24, -hh - 0.24, lot_w + 0.48, lot_h + 0.48), rim_col)
+	ci.draw_rect(Rect2(-hw, -hh, lot_w, lot_h), Color("464e5c"))
 
 	var stall_w: float = (lot_w - 0.6) / float(cap)
 	var start_x: float = -hw + 0.3
-	var stall_y0: float = -hh + 0.9 if h.is_island else -hh + 1.55
-	var stall_y1: float = hh - 0.9 if h.is_island else hh - 0.22
+	var stall_y0: float = -hh + 0.85 if h.is_island else -hh + 1.45
+	var stall_y1: float = hh - 0.85 if h.is_island else hh - 0.25
 	for k in cap + 1:
 		var sx: float = start_x + k * stall_w
-		ci.draw_line(Vector2(sx, stall_y0), Vector2(sx, stall_y1), Color(1, 1, 1, 0.62), 0.12)
-	ci.draw_line(Vector2(start_x, stall_y1), Vector2(start_x + cap * stall_w, stall_y1), Color(1, 1, 1, 0.35), 0.10)
+		ci.draw_line(Vector2(sx, stall_y0), Vector2(sx, stall_y1), Color(1, 1, 1, 0.48), 0.11)
+	ci.draw_line(Vector2(start_x, stall_y1), Vector2(start_x + cap * stall_w, stall_y1), Color(1, 1, 1, 0.28), 0.09)
 
 	for i in mini(h.parked.size(), cap):
 		var p: Dictionary = h.parked[i]
@@ -803,52 +1013,42 @@ func _draw_parking_lot(ci: CanvasItem, c: Vector2, t: Vector2, h, clock: float, 
 			col = Color("ff4d6d")
 		elif str(p.get("type_id", "car")) == "convoy":
 			col = Color("f6c945")
-		ci.draw_rect(Rect2(px - 0.56, py - 0.92, 1.12, 1.84), col.darkened(0.28))
-		ci.draw_rect(Rect2(px - 0.46, py - 0.80, 0.92, 1.60), col)
-		ci.draw_rect(Rect2(px - 0.34, py - 0.52, 0.68, 0.38), Color("2b384c"))
-		ci.draw_rect(Rect2(px - 0.34, py + 0.24, 0.68, 0.26), Color("2b384c"))
-		ci.draw_rect(Rect2(px - 0.36, py - 0.16, 0.72, 0.42), col.lightened(0.22))
+		ci.draw_rect(Rect2(px - 0.44, py - 0.78, 0.88, 1.56), col)
+		ci.draw_rect(Rect2(px - 0.32, py - 0.48, 0.64, 0.34), Color("283444"))
+		ci.draw_rect(Rect2(px - 0.32, py + 0.24, 0.64, 0.22), Color("283444"))
+		ci.draw_rect(Rect2(px - 0.34, py - 0.14, 0.68, 0.38), col.lightened(0.22))
 
 	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
 
 
 func _draw_shop_building(ci: CanvasItem, c: Vector2, t: Vector2, offset: Vector2, ppu: float) -> void:
-	var frame := Transform2D(t * 1.32, Geo.right_of(t) * 1.32, c)
+	var frame := Transform2D(t * SHOP_SCALE, Geo.right_of(t) * SHOP_SCALE, c)
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 	ci.draw_set_transform_matrix(base * frame)
-	ci.draw_rect(Rect2(-1.8, -3.15, 3.6, 1.3), Color("e7dfd0"))
-	for ux in [-1.15, 1.15]:
-		var up := Vector2(ux, -2.55)
-		ci.draw_circle(up + Vector2(0.12, 0.16), 0.56, Color(0.12, 0.14, 0.16, 0.18))
-		ci.draw_circle(up, 0.54, Color("e66756") if ux < 0.0 else Color("f2b749"))
-		ci.draw_circle(up, 0.16, Color("fff8ee"))
-	ci.draw_rect(Rect2(-2.1, -1.75, 4.9, 4.7), Color(0.12, 0.14, 0.16, 0.22))
-	ci.draw_rect(Rect2(-2.45, -2.15, 4.9, 4.35), Color("faf4e8"))
-	ci.draw_rect(Rect2(-2.1, -1.8, 4.2, 3.65), Color("c47858"))
+	ci.draw_rect(Rect2(-1.6, -3.1, 3.2, 1.2), Color("e5e0d4"))
+	ci.draw_rect(Rect2(-1.95, -1.75, 4.4, 4.35), Color(0.12, 0.14, 0.16, 0.14))
+	ci.draw_rect(Rect2(-2.2, -2.05, 4.4, 4.15), Color("faf7f0"))
+	ci.draw_rect(Rect2(-1.95, -1.8, 3.9, 3.65), Color("c47858"))
 	for k in 5:
-		var acol := Color("fff8ee") if k % 2 == 0 else Color("d15447")
-		ci.draw_rect(Rect2(-2.2 + k * 0.88, -2.32, 0.88, 0.72), acol)
-	ci.draw_rect(Rect2(-0.8, -0.35, 1.6, 1.25), Color("f2d08b"))
+		var acol := Color("faf7f0") if k % 2 == 0 else Color("d15447")
+		ci.draw_rect(Rect2(-1.95 + k * 0.78, -2.18, 0.78, 0.64), acol)
+	ci.draw_rect(Rect2(-0.68, -0.25, 1.36, 1.1), Color("f2d08b"))
 	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
 
 
 func _draw_office_building(ci: CanvasItem, c: Vector2, t: Vector2, offset: Vector2, ppu: float) -> void:
-	var frame := Transform2D(t * 1.36, Geo.right_of(t) * 1.36, c)
+	var frame := Transform2D(t * OFFICE_SCALE, Geo.right_of(t) * OFFICE_SCALE, c)
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 	ci.draw_set_transform_matrix(base * frame)
-	ci.draw_rect(Rect2(-2.0, -3.05, 4.0, 1.15), Color("d8dde2"))
-	ci.draw_rect(Rect2(-0.9, -2.52, 1.8, 0.62), Color("53697a"))
-	for px in [-1.55, 1.55]:
-		ci.draw_rect(Rect2(px - 0.32, -2.85, 0.64, 0.64), Color("ece8df"))
-		ci.draw_circle(Vector2(px, -2.53), 0.26, Color("6ca364"))
-	ci.draw_rect(Rect2(-2.15, -1.7, 4.95, 4.85), Color(0.10, 0.14, 0.18, 0.24))
-	ci.draw_rect(Rect2(-2.45, -2.15, 4.9, 4.55), Color("e5eaee"))
-	ci.draw_rect(Rect2(-2.1, -1.8, 4.2, 3.85), Color("4f7088"))
+	ci.draw_rect(Rect2(-1.6, -3.0, 3.2, 1.1), Color("d8dde2"))
+	ci.draw_rect(Rect2(-0.75, -2.48, 1.5, 0.56), Color("53697a"))
+	ci.draw_rect(Rect2(-1.95, -1.7, 4.45, 4.5), Color(0.10, 0.14, 0.18, 0.16))
+	ci.draw_rect(Rect2(-2.2, -2.05, 4.4, 4.25), Color("e8edf1"))
+	ci.draw_rect(Rect2(-1.95, -1.8, 3.9, 3.75), Color("4d6e86"))
 	for kx in 2:
 		for ky in 2:
-			ci.draw_rect(Rect2(-1.75 + kx * 1.82, -1.45 + ky * 1.65, 1.62, 1.42), Color("7da7c4"))
-	ci.draw_line(Vector2(-1.75, 0.6), Vector2(0.85, -1.45), Color(1, 1, 1, 0.32), 0.36)
-	ci.draw_line(Vector2(-0.35, 1.6), Vector2(1.75, -0.15), Color(1, 1, 1, 0.24), 0.26)
+			ci.draw_rect(Rect2(-1.65 + kx * 1.72, -1.50 + ky * 1.62, 1.54, 1.40), Color("7da8c6"))
+	ci.draw_line(Vector2(-1.6, 0.55), Vector2(0.8, -1.45), Color(1, 1, 1, 0.28), 0.30)
 	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
 
 
@@ -856,58 +1056,54 @@ func _draw_house_at(ci: CanvasItem, c: Vector2, t: Vector2, roof: Color, h, offs
 	var frame := Transform2D(t * HOUSE_SCALE, Geo.right_of(t) * HOUSE_SCALE, c)
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 	ci.draw_set_transform_matrix(base * frame)
-	ci.draw_rect(Rect2(-1.1, -3.7, 2.2, 1.9), Color(0.84, 0.82, 0.76))
-	ci.draw_rect(Rect2(-0.82, -3.7, 1.64, 1.8), Color(0.75, 0.73, 0.67))
-	ci.draw_rect(Rect2(-1.9, -1.7, 4.5, 4.5), Color(0.12, 0.16, 0.12, 0.2))
-	ci.draw_rect(Rect2(-2.2, -2.2, 4.4, 4.4), WALLS)
-	ci.draw_rect(Rect2(-1.85, -1.85, 3.7, 1.85), roof.lightened(0.08))
-	ci.draw_rect(Rect2(-1.85, 0.0, 3.7, 1.85), roof.darkened(0.14))
-	ci.draw_line(Vector2(-1.85, 0.0), Vector2(1.85, 0.0), Color(1, 1, 1, 0.28), 0.22)
-	ci.draw_rect(Rect2(0.7, -1.2, 0.65, 0.65), Color(0.92, 0.9, 0.86))
-	ci.draw_rect(Rect2(-0.4, -2.25, 0.8, 0.6), Color(0.32, 0.22, 0.16))
+	ci.draw_rect(Rect2(-0.75, -3.55, 1.5, 1.7), Color(0.80, 0.80, 0.74))
+	ci.draw_rect(Rect2(-1.82, -1.65, 4.15, 4.15), Color(0.12, 0.16, 0.12, 0.14))
+	ci.draw_rect(Rect2(-2.05, -2.05, 4.1, 4.1), WALLS)
+	ci.draw_rect(Rect2(-1.82, -1.82, 3.64, 1.82), roof.lightened(0.08))
+	ci.draw_rect(Rect2(-1.82, 0.0, 3.64, 1.82), roof.darkened(0.12))
+	ci.draw_line(Vector2(-1.82, 0.0), Vector2(1.82, 0.0), Color(1, 1, 1, 0.26), 0.18)
 	if h.deliveries > 0 and per_upg > 0:
 		var prog := mini(h.deliveries, per_upg)
 		for k in per_upg:
-			var px := (k - (per_upg - 1) * 0.5) * 0.9
-			var pip_col := Color("e8a838") if k < prog else Color(0.2, 0.22, 0.26, 0.3)
-			ci.draw_circle(Vector2(px, 1.2), 0.28, pip_col)
+			var px := (k - (per_upg - 1) * 0.5) * 0.85
+			var pip_col := Color("e8a838") if k < prog else Color(0.2, 0.22, 0.26, 0.28)
+			ci.draw_circle(Vector2(px, 1.15), 0.26, pip_col)
 	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
 
 
 func _draw_shop_lv2(ci: CanvasItem, c: Vector2, t: Vector2, h, offset: Vector2, ppu: float, per_upg: int) -> void:
-	var frame := Transform2D(t * 1.38, Geo.right_of(t) * 1.38, c)
+	var frame := Transform2D(t * 1.10, Geo.right_of(t) * 1.10, c)
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 	ci.draw_set_transform_matrix(base * frame)
-	ci.draw_rect(Rect2(-1.18, -3.7, 2.36, 1.9), Color("dfd9cf"))
-	ci.draw_rect(Rect2(-0.9, -3.7, 1.8, 1.8), Color("cfcac0"))
-	ci.draw_rect(Rect2(-2.05, -1.75, 4.75, 4.6), Color(0.12, 0.14, 0.16, 0.22))
-	ci.draw_rect(Rect2(-2.4, -2.2, 4.8, 4.4), Color("f7f3ea"))
-	ci.draw_rect(Rect2(-2.05, -1.85, 4.1, 3.7), Color("a8744f"))
+	ci.draw_rect(Rect2(-0.9, -3.55, 1.8, 1.7), Color("dedad0"))
+	ci.draw_rect(Rect2(-1.95, -1.65, 4.4, 4.25), Color(0.12, 0.14, 0.16, 0.16))
+	ci.draw_rect(Rect2(-2.2, -2.05, 4.4, 4.1), Color("f7f3ea"))
+	ci.draw_rect(Rect2(-1.95, -1.8, 3.9, 3.6), Color("a8744f"))
 	for k in 4:
 		var acol := Color("f8f2e4") if k % 2 == 0 else Color("8c5c3a")
-		ci.draw_rect(Rect2(-2.05 + k * 1.025, -2.2, 1.025, 0.58), acol)
-	ci.draw_rect(Rect2(-0.7, -0.5, 1.4, 1.2), Color("9fc4d4"))
+		ci.draw_rect(Rect2(-1.95 + k * 0.975, -2.1, 0.975, 0.54), acol)
+	ci.draw_rect(Rect2(-0.65, -0.45, 1.3, 1.1), Color("9fc4d4"))
 	var need := maxi(1, per_upg)
 	var have := clampi(h.deliveries - per_upg, 0, need)
 	for k in need:
-		var px := (k - (need - 1) * 0.5) * 0.9
-		var pip_col := Color("ffd23f") if k < have else Color(0.2, 0.22, 0.26, 0.32)
-		ci.draw_circle(Vector2(px, 1.25), 0.28, pip_col)
+		var px := (k - (need - 1) * 0.5) * 0.85
+		var pip_col := Color("ffd23f") if k < have else Color(0.2, 0.22, 0.26, 0.30)
+		ci.draw_circle(Vector2(px, 1.2), 0.26, pip_col)
 	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))
 
 
 func _draw_hub(ci: CanvasItem, c: Vector2, t: Vector2, clock: float, offset: Vector2, ppu: float) -> void:
-	var frame := Transform2D(t * 1.45, Geo.right_of(t) * 1.45, c)
+	var frame := Transform2D(t * 1.16, Geo.right_of(t) * 1.16, c)
 	var base := Transform2D(Vector2(ppu, 0), Vector2(0, ppu), offset)
 	var pulse := 0.5 + 0.5 * sin(clock * 4.5)
-	ci.draw_circle(c, 5.1, Color(1.0, 0.55, 0.22, 0.16 + 0.12 * pulse))
+	ci.draw_circle(c, 4.2, Color(1.0, 0.55, 0.22, 0.14 + 0.10 * pulse))
 	ci.draw_set_transform_matrix(base * frame)
-	ci.draw_rect(Rect2(-1.0, -3.5, 2.0, 1.6), Color("d8d4ca"))
-	ci.draw_rect(Rect2(-2.2, -1.8, 5.1, 4.9), Color(0.12, 0.14, 0.16, 0.25))
-	ci.draw_rect(Rect2(-2.6, -2.3, 5.2, 4.6), Color("faf6ee"))
-	ci.draw_rect(Rect2(-2.2, -1.9, 4.4, 3.8), Color("c96a42"))
+	ci.draw_rect(Rect2(-0.9, -3.4, 1.8, 1.5), Color("d8d4ca"))
+	ci.draw_rect(Rect2(-2.05, -1.7, 4.7, 4.5), Color(0.12, 0.14, 0.16, 0.18))
+	ci.draw_rect(Rect2(-2.35, -2.15, 4.7, 4.3), Color("faf6ee"))
+	ci.draw_rect(Rect2(-2.05, -1.85, 4.1, 3.7), Color("c96a42"))
 	for k in 5:
 		var acol := Color("fff8ee") if k % 2 == 0 else Color("a84336")
-		ci.draw_rect(Rect2(-2.2 + k * 0.88, -2.3, 0.88, 0.65), acol)
-	ci.draw_rect(Rect2(-0.9, -0.5, 1.8, 1.5), Color("8cc8e0"))
+		ci.draw_rect(Rect2(-2.05 + k * 0.82, -2.15, 0.82, 0.60), acol)
+	ci.draw_rect(Rect2(-0.85, -0.45, 1.7, 1.35), Color("8cc8e0"))
 	ci.draw_set_transform(offset, 0.0, Vector2(ppu, ppu))

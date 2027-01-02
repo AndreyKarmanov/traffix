@@ -101,7 +101,7 @@ func test_fast_car_queues_behind_slow_car() -> void:
 	a.eq(lane.cars.size(), 2)
 	a.eq(lane.cars[0], slow)
 	a.is_true(slow.s - fast.s >= slow.gap_behind - 0.001, "no overlap")
-	a.near(slow.s, _line(w), 0.001, "front car at the stop line")
+	a.near(slow.s, w.stop_line_s(lane), 0.001, "front car at the stop line")
 
 
 func test_trucks_keep_a_longer_gap() -> void:

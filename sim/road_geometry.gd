@@ -5,9 +5,10 @@ extends RefCounted
 
 const Geo = preload("res://sim/geo.gd")
 const Path = preload("res://sim/path.gd")
+const CityGrid = preload("res://sim/city_grid.gd")
 
-const CURVE_STEPS := 32
-const SPLIT_STEPS := 88
+const CURVE_STEPS := 48
+const SPLIT_STEPS := 128
 
 
 static func quintic_smoothstep(u: float) -> float:
@@ -30,6 +31,7 @@ static func plateau_envelope(s: float, s0: float, s1: float, ramp: float) -> flo
 
 
 ## Sum left/right lateral separation offsets across all split dicts at arc-length `s`.
+## Uses exact C1 circular-arc 45-degree S-curves (`CityGrid.s_curve_plateau`).
 ## Returns Vector2(left_offset, right_offset) relative to the snapped centerline.
 static func split_offsets_at(splits: Array, s: float) -> Vector2:
 	var left_sum: float = 0.0
@@ -37,12 +39,66 @@ static func split_offsets_at(splits: Array, s: float) -> Vector2:
 	for sp in splits:
 		var s0: float = float(sp.get("s0", 0.0))
 		var s1: float = float(sp.get("s1", 0.0))
-		var ramp: float = float(sp.get("ramp", 8.0))
-		var env: float = plateau_envelope(s, s0, s1, ramp)
-		if env > 0.0:
-			left_sum += float(sp.get("left", 0.0)) * env
-			right_sum += float(sp.get("right", 0.0)) * env
+		var ramp: float = float(sp.get("ramp", 9.0))
+		var arc_r: float = float(sp.get("arc_radius", 6.2))
+		var lv: float = float(sp.get("left", 0.0))
+		var rv: float = float(sp.get("right", 0.0))
+		if lv > 0.0:
+			left_sum += CityGrid.s_curve_plateau(s, s0, s1, ramp, lv, arc_r)
+		if rv > 0.0:
+			right_sum += CityGrid.s_curve_plateau(s, s0, s1, ramp, rv, arc_r)
 	return Vector2(left_sum, right_sum)
+
+
+## Build a path through exact 8-way grid cell waypoints using constant-radius circular arcs.
+static func make_grid_waypoints_path(cell_pts: Array, radius: float = 6.0):
+	var world_pts: Array = []
+	for cp in cell_pts:
+		if cp is Vector2i:
+			world_pts.append(CityGrid.cell_to_world(cp))
+		elif cp is Array:
+			world_pts.append(CityGrid.cell_to_world(Vector2i(int(cp[0]), int(cp[1]))))
+		else:
+			world_pts.append(cp)
+	return CityGrid.build_arc_path(world_pts, radius, 0.65)
+
+
+## Build an 8-way circular-arc bypass ramp leaving `p_a` along `d_a` and arriving
+## at `p_b` along `d_b`. Intersects the two rays for a clean single-corner arc when
+## possible, otherwise uses a crisp two-bend dogleg.
+static func make_8way_bypass_path(p_a: Vector2, d_a: Vector2, p_b: Vector2, d_b: Vector2, radius: float = 5.5) -> Dictionary:
+	var ua: Vector2 = d_a.normalized()
+	var ub: Vector2 = d_b.normalized()
+	var det: float = ua.cross(ub)
+	var world_pts: Array = [p_a]
+	if absf(det) > 0.12:
+		var t_hit: float = (p_b - p_a).cross(ub) / det
+		var u_hit: float = (p_b - p_a).cross(ua) / det
+		if t_hit > 3.5 and u_hit < -3.5:
+			var corner: Vector2 = p_a + ua * t_hit
+			world_pts.append(corner)
+		else:
+			var leg: float = clampf(p_a.distance_to(p_b) * 0.28, 4.0, 12.0)
+			world_pts.append(p_a + ua * leg)
+			world_pts.append(p_b - ub * leg)
+	else:
+		var leg2: float = clampf(p_a.distance_to(p_b) * 0.28, 4.0, 12.0)
+		world_pts.append(p_a + ua * leg2)
+		world_pts.append(p_b - ub * leg2)
+	world_pts.append(p_b)
+	var cp = CityGrid.build_arc_path(world_pts, radius, 0.65)
+	var pts: PackedVector2Array = cp.points
+	var ok: bool = pts.size() >= 3 and cp.length >= 10.0
+	if ok:
+		for i in range(1, pts.size() - 1):
+			var v0: Vector2 = pts[i] - pts[i - 1]
+			var v1: Vector2 = pts[i + 1] - pts[i]
+			if v0.length_squared() < 0.00001 or v1.length_squared() < 0.00001:
+				continue
+			if v0.normalized().dot(v1.normalized()) < 0.50:
+				ok = false
+				break
+	return {"ok": ok, "path": cp, "d_a": ua, "d_b_out": -ub}
 
 
 ## Build a smooth wavy/curved centerline Path leaving `origin` along `d0`.
@@ -65,6 +121,26 @@ static func make_stub_center_path(origin: Vector2, d0: Vector2, playable_len: fl
 		}
 
 	var d_end: Vector2 = d_start.rotated(deg_to_rad(bend_deg)).normalized()
+	# Clean 8-way circular-arc dogleg when wave_amp == 0
+	if absf(safe_wave) <= 0.2 and absf(bend_deg) > 0.5:
+		var knee: Vector2 = origin + d_start * (playable_len * 0.46)
+		var expand_p: Vector2 = knee + d_end * (playable_len * 0.54)
+		var dog_pts: Array = [origin, knee, expand_p]
+		var play_cp = CityGrid.build_arc_path(dog_pts, 6.2, 0.70)
+		var exp_s: float = float(play_cp.length)
+		var full_pts: Array = dog_pts.duplicate()
+		if offscreen_tail > 0.5:
+			full_pts.append(expand_p + d_end * offscreen_tail)
+		var full_cp = CityGrid.build_arc_path(full_pts, 6.2, 0.70)
+		return {
+			"path": full_cp,
+			"p_b": full_pts[full_pts.size() - 1],
+			"end_dir": d_end,
+			"expand_pos": expand_p,
+			"expand_s": exp_s,
+			"offscreen_tail": offscreen_tail,
+			"is_curved": true,
+		}
 	var ctrl: Vector2 = origin + d_start * (playable_len * 0.52)
 	var expand_pos: Vector2 = (ctrl + d_end * (playable_len * 0.48)) if absf(bend_deg) > 0.5 else (origin + d_start * playable_len)
 
@@ -184,7 +260,7 @@ static func build_corridor_lanes(ab, ba, center_path, arm_a, arm_b, lw: float, h
 		var left_v: float = float(sp.get("left", 0.0))
 		var right_v: float = float(sp.get("right", 0.0))
 		var island_pos: Vector2 = mid_pose.pos + Geo.right_of(mid_pose.heading) * ((right_v - left_v) * 0.5)
-		var clear_width: float = lw + left_v + right_v - 5.6
+		var clear_width: float = lw + left_v + right_v - 4.7
 		var s_ab: float = float(ab.closest_s(island_pos).s)
 		var s_ba: float = float(ba.closest_s(island_pos).s)
 		islands.append({
@@ -229,7 +305,7 @@ static func compute_bridge_spans(lane_path, ground_lanes: Array, nodes: Array, b
 	var pts: PackedVector2Array = lane_path.points
 	if pts.size() < 2:
 		return {"ok": false, "spans": []}
-	var min_sin: float = sin(deg_to_rad(46.0))
+	var min_sin: float = sin(deg_to_rad(42.0))
 	var raw_spans: Array = []
 
 	for gl in ground_lanes:

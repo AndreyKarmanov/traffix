@@ -42,6 +42,7 @@ func test_smooth_braking_stops_at_exact_line_without_overshoot() -> void:
 	w.tap_light(0) # N/S red
 	_run(w, 0.5)
 	var lane = w.intersections[0].arms[N].in_lane
+	var stop_s: float = w.stop_line_s(lane)
 	var car = _put(w, 0, N, S, 0.0)
 	car.pace = car.speed
 	var saw_braking_while_moving := false
@@ -51,9 +52,9 @@ func test_smooth_braking_stops_at_exact_line_without_overshoot() -> void:
 		if car.pace > 0.5 and car.pace < prev_pace - 0.05 and car.braking:
 			saw_braking_while_moving = true
 		prev_pace = car.pace
-		a.is_true(car.s <= lane.length + 0.001, "never overshoots stop line")
+		a.is_true(car.s <= stop_s + 0.001, "never overshoots stop line")
 	a.is_true(saw_braking_while_moving, "braked smoothly before coming to a stop")
-	a.near(car.s, lane.length, 0.05, "stopped cleanly at exact stop line")
+	a.near(car.s, stop_s, 0.05, "stopped cleanly at exact stop line")
 	a.eq(car.pace, 0.0, "pace reached exact zero")
 
 

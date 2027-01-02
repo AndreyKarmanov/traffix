@@ -12,7 +12,7 @@ const EnvironmentRenderer = preload("res://render/environment.gd")
 const CarRenderer = preload("res://render/car_renderer.gd")
 const Particles = preload("res://render/particles.gd")
 
-const MARGIN := 3.0
+const MARGIN := 2.5
 const INK := Color("2b2f38")
 
 var world:
@@ -54,6 +54,19 @@ const GOLD := Color("e8a838")
 const DIAL_BG := Color("2f3540")
 const DIAL_RIM := Color("f2efe6")
 
+enum SignalStyle { CLASSIC, COMPASS, GATES, CURB_RAILS, SHAPE_PODS, SHIELD_RING, GANTRIES }
+const SIGNAL_STYLE_NAMES := [
+	"Classic 3-Bulb",
+	"Center Compass",
+	"Boom Gates",
+	"Curb Rails",
+	"Shape Pods",
+	"Shield Ring",
+	"Light Gantries",
+]
+
+var signal_style: int = SignalStyle.GATES
+
 
 func _ready() -> void:
 	_font = load("res://assets/fonts/NotoSans-Bold.ttf")
@@ -70,7 +83,7 @@ func _compute_bounds(snap: bool = false) -> void:
 	var seed_pos: Vector2 = tappables[0].pos if not tappables.is_empty() else world.intersections[0].pos
 	var rect := Rect2(seed_pos, Vector2.ZERO)
 	for n in tappables:
-		rect = rect.expand(n.pos + Vector2(-13.5, -13.5)).expand(n.pos + Vector2(13.5, 13.5))
+		rect = rect.expand(n.pos + Vector2(-10.5, -10.5)).expand(n.pos + Vector2(10.5, 10.5))
 	for r in world.roads:
 		if r.b != null:
 			for l in r.get("lanes", [r.lane_ab]):
@@ -78,20 +91,20 @@ func _compute_bounds(snap: bool = false) -> void:
 					continue
 				if l.path != null:
 					for pt in l.path.points:
-						rect = rect.expand(pt + Vector2(-4.0, -4.0)).expand(pt + Vector2(4.0, 4.0))
+						rect = rect.expand(pt + Vector2(-3.2, -3.2)).expand(pt + Vector2(3.2, 3.2))
 				else:
 					rect = rect.expand(l.start).expand(l.end)
 	for h in world.houses:
 		if h.is_parking_lot():
 			var hc := Geometry.house_center(h, world.tuning)
-			rect = rect.expand(hc + Vector2(-6.0, -6.0)).expand(hc + Vector2(6.0, 6.0))
+			rect = rect.expand(hc + Vector2(-4.8, -4.8)).expand(hc + Vector2(4.8, 4.8))
 	for pf in world.park_features:
 		var fp: Vector2 = pf.pos
-		var fr: float = maxf(float(pf.get("rx", 3.0)), float(pf.get("ry", 3.0))) + 3.0
+		var fr: float = maxf(float(pf.get("rx", 2.5)), float(pf.get("ry", 2.5))) + 2.4
 		rect = rect.expand(fp + Vector2(-fr, -fr)).expand(fp + Vector2(fr, fr))
 	var c := rect.get_center()
-	var w := maxf(rect.size.x, 42.0)
-	var h := maxf(rect.size.y, 54.0)
+	var w := maxf(rect.size.x, 50.0)
+	var h := maxf(rect.size.y, 78.0)
 	rect = Rect2(c - Vector2(w, h) * 0.5, Vector2(w, h)).grow(MARGIN)
 	if snap:
 		_cam.snap_to(rect)
@@ -343,18 +356,19 @@ func _draw() -> void:
 	_env.draw_houses(self, world, _clock, _cam.offset, _cam.ppu, _cars)
 	for n in world.intersections:
 		_draw_controls(n)
-	# Stop bars + active-assist upgrade cues under cars
+	# Upgrade road markings + under-car signal cues
 	for n in world.intersections:
-		_draw_signal_bars(n)
+		_draw_upgrade_markings(n)
+		_draw_signal_under(n)
 	# Ground-level vehicles (slide cleanly underneath bridges!)
 	_cars.draw_ground_cars(self, world, _clock, _cam.offset, _cam.ppu)
 	# Elevated bridge decks, cast shadows, and parapet rails
 	_env.draw_bridge_roads(self, world)
 	# Elevated vehicles riding cleanly ON TOP of bridges
 	_cars.draw_bridge_cars(self, world, _clock, _cam.offset, _cam.ppu)
-	# Upright miniature 3-bulb corner traffic lights drawn crisp above road edges
+	# Over-car traffic signal representations (never occluded by car pile-ups!)
 	for n in world.intersections:
-		_draw_signal_fixtures(n)
+		_draw_signal_over(n)
 	# Persistent on-map upgrade pickups
 	_draw_pickups()
 	if show_first_tap_hint and not world.intersections.is_empty():
@@ -411,12 +425,47 @@ func _wait_ring(c: Vector2, r: float, wait: float) -> void:
 	draw_arc(c, r * pulse, -PI / 2.0, -PI / 2.0 + TAU * maxf(k, 0.06), 28, Color("ffc21a").lerp(Color("ff2a2a"), k), 0.68)
 
 
-## Tinted stop bars across every incoming lane + real-world painted upgrade road markings.
-func _draw_signal_bars(n) -> void:
-	if n.control != 0 or n.construction > 0 or not n.is_tappable():
+## Snap smooth LED glow dictionary directly to current sim state (useful for deterministic captures).
+func snap_signal_glow() -> void:
+	_bulb_glow.clear()
+	if world == null:
 		return
+	for n in world.intersections:
+		if n.control != 0 or not n.is_tappable():
+			continue
+		var clearing: bool = n.light.state == TrafficLight.State.CLEARING
+		for arm in n.arms:
+			if arm.one_way == 1 or arm.is_median:
+				continue
+			var key := "%d:%d" % [n.id, arm.index]
+			var is_g: bool = n.light.is_green(arm.index)
+			var is_a: bool = clearing and n.light.phases[n.light.current].has(arm.index)
+			_bulb_glow[key] = Vector3(0.0 if (is_g or is_a) else 1.0, 1.0 if is_a else 0.0, 1.0 if is_g else 0.0)
+
+
+func _arm_glow(n, arm) -> Vector3:
 	var light = n.light
 	var clearing: bool = light.state == TrafficLight.State.CLEARING
+	var is_green: bool = light.is_green(arm.index)
+	var is_amber: bool = clearing and light.phases[light.current].has(arm.index)
+	var key := "%d:%d" % [n.id, arm.index]
+	var fallback := Vector3(0.0 if (is_green or is_amber) else 1.0, 1.0 if is_amber else 0.0, 1.0 if is_green else 0.0)
+	return _bulb_glow.get(key, fallback) as Vector3
+
+
+func _active_in_arms(n) -> Array:
+	var out: Array = []
+	for arm in n.arms:
+		if arm.one_way == 1 or arm.is_median or arm.in_lane == null or arm.in_lane.one_way_closed or arm.in_lane.is_median_bridge:
+			continue
+		out.append(arm)
+	return out
+
+
+## Real-world painted upgrade road markings (drawn under cars, independent of signal style).
+func _draw_upgrade_markings(n) -> void:
+	if n.control != 0 or n.construction > 0 or not n.is_tappable():
+		return
 
 	# Quick Junction: painted yellow diagonal box-junction hatch ("Don't Block the Box")
 	if n.box_speed_mult > 1.0:
@@ -454,14 +503,90 @@ func _draw_signal_bars(n) -> void:
 		draw_rect(Rect2(sc.x - 0.28, sc.y - 0.86, 0.56, 1.72), Color.WHITE)
 		draw_rect(Rect2(sc.x - 0.86, sc.y - 0.28, 1.72, 0.56), Color.WHITE)
 
-	# All-red clearing indicator in the center when waiting for box cars to exit
+	# Slip Lane (right_on_red): sampled dead-center on the actual incoming lane (follows curves!)
+	if n.right_on_red:
+		for arm in _active_in_arms(n):
+			if arm.one_way == 0 and arm.in_lane != null and arm.in_lane.length >= 4.0:
+				var in_l = arm.in_lane
+				var p_tail: Dictionary = in_l.pose_at(maxf(0.0, in_l.length - 6.4))
+				var p_mid: Dictionary = in_l.pose_at(maxf(0.2, in_l.length - 4.7))
+				var p_tip: Dictionary = in_l.pose_at(maxf(0.5, in_l.length - 3.4))
+				var fwd: Vector2 = p_tip.heading
+				var rt_mid: Vector2 = Geo.right_of(p_mid.heading)
+				var p_rt: Vector2 = p_mid.pos + rt_mid * 1.10 + p_mid.heading * 0.45
+				var acol := Color(0.95, 1.0, 0.96, 0.88)
+				draw_line(p_tail.pos, p_mid.pos, acol, 0.30)
+				draw_line(p_mid.pos, p_tip.pos, acol, 0.30)
+				var tip_r: Vector2 = Geo.right_of(fwd)
+				draw_line(p_tip.pos, p_tip.pos - fwd * 0.62 - tip_r * 0.42, acol, 0.26)
+				draw_line(p_tip.pos, p_tip.pos - fwd * 0.62 + tip_r * 0.42, acol, 0.26)
+				draw_line(p_mid.pos, p_rt, MINT.lightened(0.18), 0.30)
+				var rd: Vector2 = (p_rt - p_mid.pos).normalized()
+				var rn: Vector2 = Geo.right_of(rd)
+				draw_line(p_rt, p_rt - rd * 0.52 + rn * 0.36, MINT.lightened(0.18), 0.24)
+				draw_line(p_rt, p_rt - rd * 0.52 - rn * 0.36, MINT.lightened(0.18), 0.24)
+
+
+## Under-car signal layer dispatched by signal_style.
+func _draw_signal_under(n) -> void:
+	if n.control != 0 or n.construction > 0 or not n.is_tappable():
+		return
+	match signal_style:
+		SignalStyle.CLASSIC:
+			_draw_signal_bars_classic(n)
+		SignalStyle.CURB_RAILS:
+			_draw_signal_under_curb_rails(n)
+		SignalStyle.GANTRIES:
+			_draw_signal_under_neutral(n)
+			_draw_gantry_shadows(n)
+		_:
+			_draw_signal_under_neutral(n)
+
+
+## Over-car signal layer dispatched by signal_style (never occluded by car pile-ups).
+func _draw_signal_over(n) -> void:
+	if n.control != 0 or n.construction > 0 or not n.is_tappable():
+		return
+	match signal_style:
+		SignalStyle.CLASSIC:
+			_draw_signal_fixtures_classic(n)
+		SignalStyle.COMPASS:
+			_draw_signal_compass(n)
+		SignalStyle.GATES:
+			_draw_signal_gates(n)
+		SignalStyle.CURB_RAILS:
+			if n.light.state == TrafficLight.State.CLEARING:
+				var pulse := 0.55 + 0.45 * sin(_clock * 14.0)
+				draw_circle(n.pos, n.half * 0.30, Color(GOLD, 0.35 + 0.28 * pulse))
+		SignalStyle.SHAPE_PODS:
+			_draw_signal_shape_pods(n)
+		SignalStyle.SHIELD_RING:
+			_draw_signal_shield_ring(n)
+		SignalStyle.GANTRIES:
+			_draw_signal_gantries(n)
+
+
+func _draw_signal_under_neutral(n) -> void:
+	var col := Color(1.0, 1.0, 1.0, 0.34)
+	for arm in _active_in_arms(n):
+		var stop_pt: Vector2 = arm.in_point + arm.dir * world.tuning.stop_offset
+		var side: Vector2 = Geo.right_of(-arm.dir)
+		if arm.in_lane != null:
+			var stop_s: float = world.stop_line_s(arm.in_lane)
+			var pose: Dictionary = arm.in_lane.pose_at(stop_s)
+			stop_pt = pose.pos
+			side = Geo.right_of(pose.heading)
+		var bar_half: float = n.lane_width * (0.48 if arm.one_way != 0 else 0.44)
+		draw_line(stop_pt + side * bar_half, stop_pt - side * bar_half, col, 0.22)
+
+
+func _draw_signal_bars_classic(n) -> void:
+	var light = n.light
+	var clearing: bool = light.state == TrafficLight.State.CLEARING
 	if clearing:
 		var pulse := 0.55 + 0.45 * sin(_clock * 14.0)
 		draw_circle(n.pos, n.half * 0.32, Color(GOLD, 0.35 + 0.25 * pulse))
-
-	for arm in n.arms:
-		if arm.one_way == 1 or arm.is_median or arm.in_lane == null or arm.in_lane.one_way_closed or arm.in_lane.is_median_bridge:
-			continue
+	for arm in _active_in_arms(n):
 		var is_green: bool = light.is_green(arm.index)
 		var is_amber: bool = clearing and light.phases[light.current].has(arm.index)
 		var col := MINT if is_green else (GOLD if is_amber else CORAL)
@@ -469,56 +594,95 @@ func _draw_signal_bars(n) -> void:
 		var bar_half: float = n.lane_width * (0.48 if arm.one_way != 0 else 0.44)
 		var a: Vector2 = arm.in_point + side * bar_half
 		var b: Vector2 = arm.in_point - side * bar_half
-		draw_line(a, b, col, 0.66 if not is_green else 0.5)
+		draw_line(a, b, col, 0.50 if not is_green else 0.38)
 
-		# Slip Lane (right_on_red): sampled dead-center on the actual incoming lane (follows curves!)
-		if n.right_on_red and arm.one_way == 0 and arm.in_lane != null and arm.in_lane.length >= 4.0:
-			var in_l = arm.in_lane
-			var p_tail: Dictionary = in_l.pose_at(maxf(0.0, in_l.length - 6.4))
-			var p_mid: Dictionary = in_l.pose_at(maxf(0.2, in_l.length - 4.7))
-			var p_tip: Dictionary = in_l.pose_at(maxf(0.5, in_l.length - 3.4))
-			var fwd: Vector2 = p_tip.heading
-			var rt_mid: Vector2 = Geo.right_of(p_mid.heading)
-			var p_rt: Vector2 = p_mid.pos + rt_mid * 1.10 + p_mid.heading * 0.45
-			var acol := Color(0.95, 1.0, 0.96, 0.88)
-			draw_line(p_tail.pos, p_mid.pos, acol, 0.30)
-			draw_line(p_mid.pos, p_tip.pos, acol, 0.30)
-			# Straight arrow head aligned to lane heading
-			var tip_r: Vector2 = Geo.right_of(fwd)
-			draw_line(p_tip.pos, p_tip.pos - fwd * 0.62 - tip_r * 0.42, acol, 0.26)
-			draw_line(p_tip.pos, p_tip.pos - fwd * 0.62 + tip_r * 0.42, acol, 0.26)
-			# Right-turn branch arrow
-			draw_line(p_mid.pos, p_rt, MINT.lightened(0.18), 0.30)
-			var rd: Vector2 = (p_rt - p_mid.pos).normalized()
-			var rn: Vector2 = Geo.right_of(rd)
-			draw_line(p_rt, p_rt - rd * 0.52 + rn * 0.36, MINT.lightened(0.18), 0.24)
-			draw_line(p_rt, p_rt - rd * 0.52 - rn * 0.36, MINT.lightened(0.18), 0.24)
+
+## Curb Rails: glowing edge light strips running along the outside curbs of each approach.
+## Zero corner fixtures and cars never cover the outer curb rails.
+func _draw_signal_under_curb_rails(n) -> void:
+	var light = n.light
+	var clearing: bool = light.state == TrafficLight.State.CLEARING
+	if clearing:
+		var pulse := 0.55 + 0.45 * sin(_clock * 14.0)
+		draw_circle(n.pos, n.half * 0.52, Color(GOLD, 0.16 + 0.16 * pulse))
+	for arm in _active_in_arms(n):
+		var in_l = arm.in_lane
+		var glow: Vector3 = _arm_glow(n, arm)
+		var is_green: bool = glow.z >= maxf(glow.x, glow.y)
+		var is_amber: bool = glow.y > 0.25
+		var col: Color = MINT if is_green else (GOLD if is_amber else CORAL)
+		var rail_len: float = minf(5.2, maxf(1.6, in_l.length - 0.6))
+		var s_end: float = in_l.length
+		var s_start: float = maxf(0.0, s_end - rail_len)
+		var step: float = 0.65
+		var sides: Array = [1.0, -1.0] if arm.one_way != 0 else [1.0]
+		var edge_off: float = n.lane_width * 0.5 + 0.16
+
+		for sd in sides:
+			var pts := PackedVector2Array()
+			var s: float = maxf(0.0, s_end - minf(6.4, maxf(1.8, in_l.length - 0.6)))
+			while s < s_end - 0.05:
+				var pose: Dictionary = in_l.pose_at(s)
+				var rgt: Vector2 = Geo.right_of(pose.heading)
+				pts.append(pose.pos + rgt * (edge_off * float(sd)))
+				s += step
+			var p_end: Dictionary = in_l.pose_at(s_end)
+			var r_end: Vector2 = Geo.right_of(p_end.heading)
+			pts.append(p_end.pos + r_end * (edge_off * float(sd)))
+			if pts.size() >= 2:
+				if is_green:
+					draw_polyline(pts, DIAL_BG, 0.56, true)
+					draw_polyline(pts, col, 0.34, true)
+				else:
+					draw_polyline(pts, DIAL_BG, 0.72, true)
+					draw_polyline(pts, col, 0.48, true)
+
+		var side: Vector2 = Geo.right_of(-arm.dir)
+		var bar_half: float = n.lane_width * (0.48 if arm.one_way != 0 else 0.44)
+		if is_green:
+			# Neutral hairline stop line + 2 crisp mint chevrons along open approach
+			draw_line(arm.in_point + side * bar_half, arm.in_point - side * bar_half, Color(1.0, 1.0, 1.0, 0.24), 0.20)
+			for off_d in [1.4, 3.0]:
+				if in_l.length > off_d + 0.5:
+					var cp: Dictionary = in_l.pose_at(in_l.length - off_d)
+					var ch: Vector2 = cp.heading
+					var cr: Vector2 = Geo.right_of(ch)
+					var tip: Vector2 = cp.pos + ch * 0.42
+					draw_line(tip - ch * 0.55 - cr * 0.52, tip, Color(MINT, 0.78), 0.24, true)
+					draw_line(tip - ch * 0.55 + cr * 0.52, tip, Color(MINT, 0.78), 0.24, true)
+		else:
+			# Forward-shifted crisp solid coral/gold lip bar with subtle dark casing
+			var lip: Vector2 = arm.in_point - arm.dir * 0.20
+			draw_line(lip + side * bar_half, lip - side * bar_half, DIAL_BG, 0.68)
+			draw_line(lip + side * bar_half, lip - side * bar_half, col, 0.44)
+
+
+func _draw_gantry_shadows(n) -> void:
+	var sh_off := Vector2(0.45, 0.65)
+	for arm in _active_in_arms(n):
+		var side: Vector2 = Geo.right_of(-arm.dir)
+		var center: Vector2 = arm.in_point + arm.dir * 0.48 + sh_off
+		var half_span: float = n.lane_width * (0.56 if arm.one_way != 0 else 0.52)
+		draw_line(center - side * half_span, center + side * half_span, Color(0, 0, 0, 0.16), 0.72, true)
 
 
 ## Upright miniature 3-bulb traffic-light housings on the right shoulder of each incoming lane.
-func _draw_signal_fixtures(n) -> void:
-	if n.control != 0 or n.construction > 0 or not n.is_tappable():
-		return
+func _draw_signal_fixtures_classic(n) -> void:
 	var light = n.light
 	var clearing: bool = light.state == TrafficLight.State.CLEARING
 
 	var fixtures: Array = []
-	for arm in n.arms:
-		if arm.one_way == 1 or arm.is_median or arm.in_lane == null or arm.in_lane.one_way_closed or arm.in_lane.is_median_bridge:
-			continue
-		var is_green: bool = light.is_green(arm.index)
-		var is_amber: bool = clearing and light.phases[light.current].has(arm.index)
-		var key := "%d:%d" % [n.id, arm.index]
-		var glow: Vector3 = _bulb_glow.get(key, Vector3(0.0 if (is_green or is_amber) else 1.0, 1.0 if is_amber else 0.0, 1.0 if is_green else 0.0))
+	for arm in _active_in_arms(n):
+		var glow: Vector3 = _arm_glow(n, arm)
 		var side: Vector2 = Geo.right_of(-arm.dir)
-		var sh_off: float = n.lane_width * (0.36 if arm.one_way != 0 else 0.5) + 1.38
-		var hc: Vector2 = arm.in_point + side * sh_off + arm.dir * 1.92
-		var mount: Vector2 = arm.in_point + side * (n.lane_width * (0.48 if arm.one_way != 0 else 0.44)) + arm.dir * 0.35
+		var sh_off: float = n.lane_width * (0.36 if arm.one_way != 0 else 0.5) + 1.08
+		var hc: Vector2 = arm.in_point + side * sh_off + arm.dir * 1.56
+		var mount: Vector2 = arm.in_point + side * (n.lane_width * (0.48 if arm.one_way != 0 else 0.44)) + arm.dir * 0.25
 		fixtures.append({"hc": hc, "mount": mount, "glow": glow, "arm_dir": arm.dir})
 
 	# Pairwise separation pass so tight narrow+two-way corners never stack upright 3-bulb heads
-	var min_x := 2.4
-	var min_y := 4.55
+	var min_x := 1.95
+	var min_y := 3.65
 	for _pass in 4:
 		var moved := false
 		for i in fixtures.size():
@@ -543,14 +707,288 @@ func _draw_signal_fixtures(n) -> void:
 			break
 
 	for f in fixtures:
-		# Subtle dark curb mounting arm tying the signal head to its stop line shoulder
 		draw_line(f.mount, f.hc, Color(DIAL_BG, 0.55), 0.34)
 		_draw_traffic_light_head(f.hc, f.glow)
 		if n.right_on_red:
-			# Tiny glowing green right-turn indicator badge on lower-right side of housing
 			var rc: Vector2 = f.hc + Vector2(1.06, 1.06)
 			draw_circle(rc, 0.44, DIAL_BG)
 			draw_circle(rc, 0.30, Color("34d97c"))
+
+
+## Center Compass: one unified rotary medallion at the center of each intersection.
+## Linked divided boulevards share a single medallion at link_center().
+func _draw_signal_compass(n) -> void:
+	if n.is_link_secondary:
+		return
+	var is_linked: bool = (n.linked_partner != null)
+	var c: Vector2 = n.link_center() if is_linked else n.pos
+	var r: float = 2.02 if is_linked else 1.66
+	var clearing: bool = n.light.state == TrafficLight.State.CLEARING
+
+	if is_linked:
+		draw_line(n.pos, n.linked_partner.pos, Color(DIAL_BG, 0.55), 0.48)
+		draw_circle(n.pos, 0.52, Color(DIAL_BG, 0.72))
+		draw_circle(n.linked_partner.pos, 0.52, Color(DIAL_BG, 0.72))
+
+	# Drop shadow, cream rim, dark slate dial, subtle inner guide ring
+	draw_circle(c + Vector2(0.24, 0.34), r + 0.24, Color(0, 0, 0, 0.22))
+	draw_circle(c, r + 0.24, DIAL_RIM)
+	draw_circle(c, r, DIAL_BG)
+	draw_arc(c, r - 0.26, 0.0, TAU, 28, Color(1, 1, 1, 0.14), 0.14)
+
+	var entries: Array = []
+	for arm in _active_in_arms(n):
+		entries.append({"node": n, "arm": arm})
+	if is_linked:
+		for arm in _active_in_arms(n.linked_partner):
+			entries.append({"node": n.linked_partner, "arm": arm})
+
+	var any_green := false
+	var any_amber := false
+	for e in entries:
+		var en = e.node
+		var arm = e.arm
+		var glow: Vector3 = _arm_glow(en, arm)
+		var d: Vector2 = arm.dir
+		var ang: float = d.angle()
+		if glow.x > 0.06:
+			var rcol := Color(CORAL, clampf(glow.x, 0.0, 1.0))
+			draw_arc(c, r - 0.14, ang - 0.40, ang + 0.40, 12, rcol, 0.50)
+			draw_circle(c + d * (r + 0.04), 0.22, Color(CORAL, clampf(glow.x, 0.0, 1.0)))
+		if glow.y > 0.06:
+			any_amber = true
+			var pulse := 0.78 + 0.22 * sin(_clock * 14.0)
+			var acol := Color(GOLD, clampf(glow.y * pulse, 0.0, 1.0))
+			var tip_a: Vector2 = c + d * (r - 0.28)
+			draw_line(c, tip_a, acol, 0.56, true)
+			draw_circle(tip_a, 0.28, acol)
+		if glow.z > 0.06:
+			any_green = true
+			var gcol := Color(MINT, clampf(glow.z, 0.0, 1.0))
+			var tip_g: Vector2 = c + d * (r - 0.24)
+			draw_line(c, tip_g, gcol, 0.62, true)
+			draw_circle(tip_g, 0.31, gcol)
+			var rgt: Vector2 = Geo.right_of(d)
+			var tri := PackedVector2Array([
+				c + d * (r + 0.42),
+				c + d * (r - 0.06) + rgt * 0.44,
+				c + d * (r - 0.06) - rgt * 0.44,
+			])
+			draw_colored_polygon(tri, gcol)
+
+	if clearing or any_amber:
+		var pulse := 0.65 + 0.35 * sin(_clock * 14.0)
+		draw_arc(c, r - 0.58, 0.0, TAU, 24, Color(GOLD, 0.65 * pulse), 0.22)
+		draw_circle(c, 0.44, GOLD)
+	elif any_green:
+		draw_circle(c, 0.46, MINT)
+	else:
+		draw_circle(c, 0.38, DIAL_RIM)
+
+	if n.right_on_red:
+		var rc: Vector2 = c + Vector2(r * 0.82, -r * 0.82)
+		draw_circle(rc, 0.50, DIAL_RIM)
+		draw_circle(rc, 0.36, MINT)
+
+
+## Boom Gates: physical striped railroad-style crossing barriers across red approaches
+## that fold back smoothly onto the right shoulder when green.
+func _draw_signal_gates(n) -> void:
+	for arm in _active_in_arms(n):
+		var glow: Vector3 = _arm_glow(n, arm)
+		var in_dir: Vector2 = -arm.dir
+		var side: Vector2 = Geo.right_of(in_dir)
+		var lane_w: float = n.lane_width * (0.96 if arm.one_way != 0 else 0.88)
+		var pivot: Vector2 = arm.in_point + side * (lane_w * 0.5 + 0.38) + in_dir * 0.22
+		var closed: float = clampf(glow.x + glow.y * 0.55, 0.0, 1.0)
+		var swing: float = (1.0 - closed) * deg_to_rad(80.0)
+		# Determine rotation sign so gate folds back toward -in_dir (out of the box, along shoulder)
+		var b_pos: Vector2 = (-side).rotated(swing)
+		var b_neg: Vector2 = (-side).rotated(-swing)
+		var boom_dir: Vector2 = b_pos if b_pos.dot(-in_dir) >= b_neg.dot(-in_dir) else b_neg
+		var boom_len: float = lerpf(lane_w * 0.44, lane_w + 0.30, closed)
+		var tip: Vector2 = pivot + boom_dir * boom_len
+
+		var stripe_col: Color = GOLD if (glow.y > 0.25 and glow.y >= glow.x) else Color("ff3b3b")
+		var bar_alpha: float = lerpf(0.55, 1.0, closed)
+
+		# Soft drop shadow + bold dark casing so gate visually floats above car bumpers
+		draw_line(pivot + Vector2(0.18, 0.26), tip + Vector2(0.18, 0.26), Color(0, 0, 0, 0.28), 0.80, true)
+		draw_line(pivot, tip, Color(DIAL_BG, bar_alpha), 0.78, true)
+
+		# 4 alternating crisp stripes along boom arm
+		var segs := 4
+		for i in segs:
+			var t0: float = float(i) / float(segs)
+			var t1: float = float(i + 1) / float(segs)
+			var p0: Vector2 = pivot.lerp(tip, t0)
+			var p1: Vector2 = pivot.lerp(tip, t1)
+			var sc: Color = stripe_col if (i % 2 == 0) else Color.WHITE
+			draw_line(p0, p1, Color(sc, bar_alpha), 0.44, true)
+
+		if closed > 0.25:
+			draw_circle(tip, 0.32, DIAL_BG)
+			draw_circle(tip, 0.22, stripe_col)
+
+		# Curb bollard housing at pivot with bright top status LED
+		var led_col: Color = MINT if glow.z >= maxf(glow.x, glow.y) else (GOLD if glow.y >= glow.x else Color("ff3b3b"))
+		draw_circle(pivot + Vector2(0.14, 0.20), 0.64, Color(0, 0, 0, 0.24))
+		draw_circle(pivot, 0.62, DIAL_RIM)
+		draw_circle(pivot, 0.48, DIAL_BG)
+		draw_circle(pivot, 0.29, led_col)
+
+
+## Shape Pods: colorblind-friendly circular shoulder badges with bold white geometric glyphs.
+func _draw_signal_shape_pods(n) -> void:
+	var pods: Array = []
+	for arm in _active_in_arms(n):
+		var glow: Vector3 = _arm_glow(n, arm)
+		var side: Vector2 = Geo.right_of(-arm.dir)
+		var sh_off: float = n.lane_width * (0.36 if arm.one_way != 0 else 0.5) + 1.25
+		var c: Vector2 = arm.in_point + side * sh_off + arm.dir * 1.45
+		var mount: Vector2 = arm.in_point + side * (n.lane_width * (0.48 if arm.one_way != 0 else 0.44)) + arm.dir * 0.22
+		pods.append({"c": c, "mount": mount, "glow": glow, "in_dir": -arm.dir})
+
+	# Pairwise circular separation so diagonal/Y/mixed badges never overlap
+	var min_dist := 2.65
+	for _pass in 4:
+		var moved := false
+		for i in pods.size():
+			for j in range(i + 1, pods.size()):
+				var a: Dictionary = pods[i]
+				var b: Dictionary = pods[j]
+				var d: Vector2 = b.c - a.c
+				var dist: float = d.length()
+				if dist < min_dist:
+					var dir: Vector2 = Vector2(0.0, 1.0) if dist < 0.001 else d / dist
+					var push: Vector2 = dir * ((min_dist - dist) * 0.52)
+					a.c = a.c - push
+					b.c = b.c + push
+					moved = true
+		if not moved:
+			break
+
+	var r := 0.98
+	for p in pods:
+		var c: Vector2 = p.c
+		var glow: Vector3 = p.glow
+		var in_dir: Vector2 = p.in_dir
+		draw_line(p.mount, c, Color(DIAL_BG, 0.55), 0.28)
+		draw_circle(c + Vector2(0.14, 0.20), r + 0.14, Color(0, 0, 0, 0.20))
+		draw_circle(c, r + 0.16, DIAL_RIM)
+		draw_circle(c, r + 0.05, DIAL_BG)
+		var disc_col: Color = CORAL.lerp(GOLD, clampf(glow.y, 0.0, 1.0)).lerp(MINT, clampf(glow.z, 0.0, 1.0))
+		draw_circle(c, r - 0.06, disc_col)
+
+		if glow.y >= maxf(glow.x, glow.z):
+			# Amber: crisp white diamond
+			var d_r := 0.48
+			var dia := PackedVector2Array([
+				c + Vector2(0.0, -d_r),
+				c + Vector2(d_r, 0.0),
+				c + Vector2(0.0, d_r),
+				c + Vector2(-d_r, 0.0),
+			])
+			draw_colored_polygon(dia, Color.WHITE)
+		elif glow.z >= glow.x:
+			# Green: bold white chevron pointing INTO the box
+			var rgt: Vector2 = Geo.right_of(in_dir)
+			var tip: Vector2 = c + in_dir * 0.40
+			draw_line(c - in_dir * 0.18 - rgt * 0.42, tip, Color.WHITE, 0.26, true)
+			draw_line(c - in_dir * 0.18 + rgt * 0.42, tip, Color.WHITE, 0.26, true)
+		else:
+			# Red: always-horizontal "Do Not Enter" bar (recognized instantly from any road angle!)
+			draw_line(c + Vector2(-0.50, 0.0), c + Vector2(0.50, 0.0), Color.WHITE, 0.32, true)
+
+		if n.right_on_red:
+			var rc: Vector2 = c + Vector2(r * 0.78, r * 0.78)
+			draw_circle(rc, 0.36, DIAL_BG)
+			draw_circle(rc, 0.24, MINT)
+
+
+## Shield Ring: circular perimeter wall around the junction box where red arms are sealed
+## with a thick coral barrier and green arms open into a clean portal with inward mint ticks.
+func _draw_signal_shield_ring(n) -> void:
+	var r: float = n.half * 0.92
+	if n.linked_partner != null and not n.is_link_secondary:
+		var m_dir: Vector2 = (n.linked_partner.pos - n.pos).normalized()
+		var m_rgt: Vector2 = Geo.right_of(m_dir)
+		for sd in [-1.0, 1.0]:
+			draw_line(n.pos + m_rgt * (float(sd) * n.lane_width * 0.62), n.linked_partner.pos + m_rgt * (float(sd) * n.lane_width * 0.62), Color(DIAL_BG, 0.32), 0.26)
+
+	draw_arc(n.pos, r, 0.0, TAU, 40, Color(DIAL_BG, 0.34), 0.26)
+
+	var clearing: bool = n.light.state == TrafficLight.State.CLEARING
+	if clearing:
+		var pulse := 0.55 + 0.45 * sin(_clock * 14.0)
+		draw_arc(n.pos, n.half * 0.52, 0.0, TAU, 24, Color(GOLD, 0.45 + 0.35 * pulse), 0.32)
+
+	for arm in _active_in_arms(n):
+		var glow: Vector3 = _arm_glow(n, arm)
+		var entry_ang: float = (arm.in_point - n.pos).angle()
+		var span: float = 0.46 if arm.one_way != 0 else 0.36
+		if glow.x > 0.06:
+			var a_col := Color(CORAL, clampf(glow.x, 0.0, 1.0))
+			draw_arc(n.pos, r, entry_ang - span, entry_ang + span, 14, Color(DIAL_BG, clampf(glow.x, 0.0, 1.0)), 1.08)
+			draw_arc(n.pos, r, entry_ang - span, entry_ang + span, 14, a_col, 0.72)
+		if glow.y > 0.06:
+			var pulse := 0.72 + 0.28 * sin(_clock * 14.0)
+			var y_col := Color(GOLD, clampf(glow.y * pulse, 0.0, 1.0))
+			draw_arc(n.pos, r, entry_ang - span, entry_ang + span, 14, Color(DIAL_BG, clampf(glow.y, 0.0, 1.0)), 1.02)
+			draw_arc(n.pos, r, entry_ang - span, entry_ang + span, 14, y_col, 0.66)
+		if glow.z > 0.06:
+			var g_col := Color(MINT, clampf(glow.z, 0.0, 1.0))
+			draw_arc(n.pos, r, entry_ang - span, entry_ang + span, 12, Color(g_col, 0.26), 0.42)
+			for sgn in [-1.0, 1.0]:
+				var ea: float = entry_ang + span * float(sgn)
+				var pt: Vector2 = n.pos + Vector2.from_angle(ea) * r
+				var inward: Vector2 = -Vector2.from_angle(ea)
+				var tang: Vector2 = Geo.right_of(inward)
+				draw_line(pt, pt + inward * 0.74 - tang * (0.28 * float(sgn)), g_col, 0.34, true)
+
+
+## Light Gantries: sleek overhead crossbar spanning each incoming lane above cars.
+func _draw_signal_gantries(n) -> void:
+	var lift := Vector2(0.0, -0.34)
+	for arm in _active_in_arms(n):
+		var glow: Vector3 = _arm_glow(n, arm)
+		var side: Vector2 = Geo.right_of(-arm.dir)
+		var center: Vector2 = arm.in_point + arm.dir * 0.12
+		var half_span: float = n.lane_width * (0.58 if arm.one_way != 0 else 0.54)
+		var p_l: Vector2 = center - side * half_span
+		var p_r: Vector2 = center + side * half_span
+		var b_l: Vector2 = p_l + lift
+		var b_r: Vector2 = p_r + lift
+		var led_l: Vector2 = center + lift - side * (half_span * 0.80)
+		var led_r: Vector2 = center + lift + side * (half_span * 0.80)
+
+		# Curb stanchions
+		for sp in [p_l, p_r]:
+			draw_circle(sp, 0.42, DIAL_RIM)
+			draw_circle(sp, 0.28, DIAL_BG)
+
+		# Crisp overhead light-rimmed beam (reads cleanly above both asphalt & cars)
+		draw_line(b_l, b_r, DIAL_RIM, 1.08, true)
+		draw_line(b_l, b_r, DIAL_BG, 0.82, true)
+
+		var led_col: Color = MINT if glow.z >= maxf(glow.x, glow.y) else (GOLD if glow.y >= glow.x else Color("ff4747"))
+		draw_line(led_l, led_r, led_col, 0.54, true)
+
+		if glow.z >= maxf(glow.x, glow.y):
+			var mid: Vector2 = center + lift
+			var in_dir: Vector2 = -arm.dir
+			var rgt: Vector2 = Geo.right_of(in_dir)
+			var tip: Vector2 = mid + in_dir * 0.28
+			draw_line(mid - in_dir * 0.18 - rgt * 0.36, tip, Color.WHITE, 0.24, true)
+			draw_line(mid - in_dir * 0.18 + rgt * 0.36, tip, Color.WHITE, 0.24, true)
+		elif glow.x >= maxf(glow.y, glow.z):
+			var mid_r: Vector2 = center + lift
+			draw_line(mid_r - side * 0.46, mid_r + side * 0.46, Color.WHITE, 0.22, true)
+
+		if n.right_on_red:
+			var rc: Vector2 = b_r + Vector2(0.20, 0.0)
+			draw_circle(rc, 0.38, DIAL_BG)
+			draw_circle(rc, 0.24, MINT)
 
 
 func _draw_pill(c: Vector2, hw: float, cap_y: float, col: Color) -> void:
@@ -560,17 +998,17 @@ func _draw_pill(c: Vector2, hw: float, cap_y: float, col: Color) -> void:
 
 
 func _draw_traffic_light_head(c: Vector2, glow: Vector3) -> void:
-	var hw := 0.84
-	var cap_y := 1.12
+	var hw := 0.66
+	var cap_y := 0.90
 	# Soft drop shadow (crisp pill)
-	_draw_pill(c + Vector2(0.24, 0.3), hw, cap_y, Color(0, 0, 0, 0.24))
-	# Rounded dark housing with crisp cream rim
-	_draw_pill(c, hw + 0.18, cap_y, DIAL_RIM)
+	_draw_pill(c + Vector2(0.18, 0.24), hw, cap_y, Color(0, 0, 0, 0.18))
+	# Rounded dark housing with subtle slim rim
+	_draw_pill(c, hw + 0.13, cap_y, DIAL_RIM)
 	_draw_pill(c, hw, cap_y, DIAL_BG)
 	# 3 stacked bulbs: Red (top), Amber (mid), Green (bottom) with smooth LED crossfades
-	var red_pos := c + Vector2(0, -1.06)
+	var red_pos := c + Vector2(0, -0.84)
 	var amb_pos := c
-	var grn_pos := c + Vector2(0, 1.06)
+	var grn_pos := c + Vector2(0, 0.84)
 
 	var red_on := Color("ff4747")
 	var amb_on := Color("ffc933")
@@ -580,15 +1018,15 @@ func _draw_traffic_light_head(c: Vector2, glow: Vector3) -> void:
 	var grn_off := Color("234a35")
 
 	if glow.x > 0.04:
-		draw_circle(red_pos, 0.84, Color(red_on, 0.32 * glow.x))
+		draw_circle(red_pos, 0.66, Color(red_on, 0.28 * glow.x))
 	if glow.y > 0.04:
-		draw_circle(amb_pos, 0.84, Color(amb_on, 0.36 * glow.y))
+		draw_circle(amb_pos, 0.66, Color(amb_on, 0.32 * glow.y))
 	if glow.z > 0.04:
-		draw_circle(grn_pos, 0.84, Color(grn_on, 0.34 * glow.z))
+		draw_circle(grn_pos, 0.66, Color(grn_on, 0.30 * glow.z))
 
-	draw_circle(red_pos, 0.45, red_off.lerp(red_on, glow.x))
-	draw_circle(amb_pos, 0.45, amb_off.lerp(amb_on, glow.y))
-	draw_circle(grn_pos, 0.45, grn_off.lerp(grn_on, glow.z))
+	draw_circle(red_pos, 0.36, red_off.lerp(red_on, glow.x))
+	draw_circle(amb_pos, 0.36, amb_off.lerp(amb_on, glow.y))
+	draw_circle(grn_pos, 0.36, grn_off.lerp(grn_on, glow.z))
 
 
 ## Calm urgency feedback drawn above cars: silent by default until a car waits > 30% of its limit.

@@ -117,7 +117,15 @@ func finalize(box_size: float, clearance_time: float) -> void:
 		if arm.one_way != -1:
 			out_arms.append(arm.index)
 	var pure_fork: bool = all_ow and (in_arms.size() == 1 or out_arms.size() == 1)
-	half = box_size * (0.34 if pure_fork else 0.5)
+	if pure_fork:
+		var min_ang: float = PI
+		for i in arms.size():
+			var a_i: Vector2 = arms[i].dir
+			var a_j: Vector2 = arms[(i + 1) % arms.size()].dir
+			min_ang = minf(min_ang, absf(a_i.angle_to(a_j)))
+		half = box_size * (0.54 if min_ang < deg_to_rad(60.0) else 0.38)
+	else:
+		half = box_size * 0.5
 	lane_width = box_size / 2.0
 	for arm in arms:
 		if arm.one_way != 0:

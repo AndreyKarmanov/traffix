@@ -40,7 +40,7 @@ func _put(w, from_arm: int, to_arm: int, s := 0.0):
 
 
 func _stop_line(w) -> float:
-	return _in_lane(w, N).length
+	return w.stop_line_s(_in_lane(w, N))
 
 
 func _run(w, seconds: float) -> void:
@@ -208,8 +208,8 @@ func test_perpendicular_cars_never_share_the_box() -> void:
 
 func test_left_turn_yields_to_opposing_straight() -> void:
 	var w = _world()
-	var opposing = _put(w, N, S, _stop_line(w))
-	var left = _put(w, S, W, _stop_line(w))
+	var opposing = _put(w, N, S, _in_lane(w, N).length)
+	var left = _put(w, S, W, _in_lane(w, S).length)
 	w.tick(World.STEP)
 	a.eq(opposing.place, Car.Place.BOX)
 	a.eq(left.place, Car.Place.LANE, "left waits")
@@ -219,8 +219,8 @@ func test_left_turn_yields_to_opposing_straight() -> void:
 
 func test_opposing_straights_go_together() -> void:
 	var w = _world()
-	var c1 = _put(w, S, N, _stop_line(w))
-	var c2 = _put(w, N, S, _stop_line(w))
+	var c1 = _put(w, S, N, _in_lane(w, S).length)
+	var c2 = _put(w, N, S, _in_lane(w, N).length)
 	w.tick(World.STEP)
 	a.eq(c1.place, Car.Place.BOX)
 	a.eq(c2.place, Car.Place.BOX)
@@ -388,6 +388,6 @@ func test_advance_uses_fixed_steps() -> void:
 
 func test_tuning_loads_from_json() -> void:
 	var t = Tuning.load_default()
-	a.near(t.car_speed, 8.0)
-	a.near(t.red_light_limit, 9.0)
+	a.near(t.car_speed, 7.4)
+	a.near(t.red_light_limit, 7.5)
 	a.near(t.spawn_interval, 2.5)

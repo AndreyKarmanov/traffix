@@ -4,12 +4,15 @@ extends Node
 
 const SAMPLE_RATE := 22050
 const SETTINGS_PATH := "user://settings.json"
+const BGM_PATH := "res://assets/audio/bgm_jazz.ogg"
+const BGM_VOLUME_DB := -14.0
 const PENTATONIC := [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.5]
 
 var muted := false
 var haptics_enabled := true
 
 var _players: Array = []
+var _bgm_player: AudioStreamPlayer = null
 var _next_player := 0
 var _streams: Dictionary = {}
 var _tap_flip := false
@@ -23,6 +26,7 @@ func _ready() -> void:
 		add_child(p)
 		_players.append(p)
 	_build_streams()
+	_setup_bgm()
 
 
 func _process(delta: float) -> void:
@@ -32,6 +36,34 @@ func _process(delta: float) -> void:
 func toggle_mute() -> void:
 	muted = not muted
 	_save_settings()
+	_sync_bgm()
+
+
+func _setup_bgm() -> void:
+	_bgm_player = AudioStreamPlayer.new()
+	_bgm_player.volume_db = BGM_VOLUME_DB
+	add_child(_bgm_player)
+	if ResourceLoader.exists(BGM_PATH):
+		var res: Resource = load(BGM_PATH)
+		if res is AudioStream:
+			if res is AudioStreamOggVorbis:
+				(res as AudioStreamOggVorbis).loop = true
+			_bgm_player.stream = res as AudioStream
+			_sync_bgm()
+
+
+func _sync_bgm() -> void:
+	if _bgm_player == null or _bgm_player.stream == null:
+		return
+	if muted:
+		if _bgm_player.playing:
+			_bgm_player.stream_paused = true
+	else:
+		if _bgm_player.playing:
+			_bgm_player.stream_paused = false
+		else:
+			_bgm_player.stream_paused = false
+			_bgm_player.play()
 
 
 func toggle_haptics() -> void:
