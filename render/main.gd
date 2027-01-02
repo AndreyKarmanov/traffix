@@ -103,6 +103,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			$WorldView.signal_style = idx
 			if $Ui.has_method("show_toast"):
 				$Ui.show_toast("Lights: %s" % $WorldView.SIGNAL_STYLE_NAMES[idx], Color("e8a838"))
+		elif event.keycode == KEY_F3:
+			if $Ui.has_method("toggle_debug"):
+				$Ui.toggle_debug()
 		elif event.keycode == KEY_ESCAPE or event.keycode == KEY_P:
 			if run.state == Run.State.PLAYING:
 				run.pause()

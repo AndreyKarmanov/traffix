@@ -51,36 +51,6 @@ static func draw(ui, s: Vector2, style: int) -> void:
 
 # --- Shared Data Helpers ------------------------------------------------------
 
-static func _score_info(ui) -> Dictionary:
-	var score: int = ui.run.world.score()
-	var combo: int = ui.run.world.combo
-	var ck: float = clampf(ui.run.world.combo_timer / maxf(ui.run.world.tuning.combo_window, 0.1), 0.0, 1.0)
-	var lives: int = ui.run.world.lives
-	var maxl: int = maxi(lives, ui.run.world.tuning.lives)
-	var wk: float = ui.run.wave_progress()
-	var wave: int = ui.run.wave
-	var amb = null
-	for car in ui.run.world._ambulances:
-		if amb == null or car.deadline < amb.deadline:
-			amb = car
-	var has_ready_lot: bool = false
-	for hh in ui.run.world.houses:
-		if hh.can_manual_release():
-			has_ready_lot = true
-			break
-	return {
-		"score": score,
-		"combo": combo,
-		"ck": ck,
-		"lives": lives,
-		"maxl": maxl,
-		"wk": wk,
-		"wave": wave,
-		"amb": amb,
-		"has_ready_lot": has_ready_lot,
-	}
-
-
 static func _place_hint(kind: String) -> String:
 	if kind == "intersection":
 		return "Tap junction"
@@ -111,23 +81,12 @@ static func _shadow_circle(ui, c: Vector2, rad: float, bg: Color, border_col: Co
 
 
 static func _halo_text_b(ui, t: String, pos: Vector2, width: float, size: int, col: Color, align: int = HORIZONTAL_ALIGNMENT_LEFT, halo: Color = GRASS) -> void:
-	var hcol := Color(halo, 0.96)
-	var offs: Array = [
-		Vector2(-2.6, 0.0), Vector2(2.6, 0.0),
-		Vector2(0.0, -2.6), Vector2(0.0, 2.6),
-		Vector2(-1.8, -1.8), Vector2(1.8, -1.8),
-		Vector2(-1.8, 1.8), Vector2(1.8, 1.8),
-	]
-	for o in offs:
-		ui.draw_string(ui._font_bold, pos + (o as Vector2), t, align, width, size, hcol)
+	ui.draw_string_outline(ui._font_bold, pos, t, align, width, size, maxi(4, int(size * 0.14)), Color(halo, 0.96))
 	ui.draw_string(ui._font_bold, pos, t, align, width, size, col)
 
 
 static func _halo_text_m(ui, t: String, pos: Vector2, width: float, size: int, col: Color, align: int = HORIZONTAL_ALIGNMENT_LEFT, halo: Color = GRASS) -> void:
-	var hcol := Color(halo, 0.86)
-	var offs: Array = [Vector2(-1.5, 0.0), Vector2(1.5, 0.0), Vector2(0.0, -1.5), Vector2(0.0, 1.5)]
-	for o in offs:
-		ui.draw_string(ui._font_med, pos + (o as Vector2), t, align, width, size, hcol)
+	ui.draw_string_outline(ui._font_med, pos, t, align, width, size, 3, Color(halo, 0.88))
 	ui.draw_string(ui._font_med, pos, t, align, width, size, col)
 
 
@@ -428,15 +387,18 @@ static func _draw_play_pill(ui, r: Rect2, bg: Color, shadow_col: Color, with_ico
 # --- PLAYING HUD --------------------------------------------------------------
 
 static func _draw_hud(ui, s: Vector2, style: int) -> void:
-	var info: Dictionary = _score_info(ui)
-	var score: int = int(info.score)
-	var combo: int = int(info.combo)
-	var ck: float = float(info.ck)
-	var lives: int = int(info.lives)
-	var maxl: int = int(info.maxl)
-	var wk: float = float(info.wk)
-	var wave: int = int(info.wave)
-	var amb = info.amb
+	var wld = ui.run.world
+	var score: int = wld.score()
+	var combo: int = wld.combo
+	var ck: float = clampf(wld.combo_timer / maxf(wld.tuning.combo_window, 0.1), 0.0, 1.0)
+	var lives: int = wld.lives
+	var maxl: int = maxi(lives, wld.tuning.lives)
+	var wk: float = ui.run.wave_progress()
+	var wave: int = ui.run.wave
+	var amb = null
+	for car in wld._ambulances:
+		if amb == null or car.deadline < amb.deadline:
+			amb = car
 	var cx: float = s.x * 0.5
 	var top: float = ui._safe_top
 	var bot: float = ui._safe_bottom
@@ -816,12 +778,13 @@ static func _draw_pause(ui, s: Vector2, style: int) -> void:
 	var bot: float = ui._safe_bottom
 	var muted: bool = ui.sfx != null and ui.sfx.muted
 	var no_hap: bool = ui.sfx != null and not ui.sfx.haptics_enabled
+	var dbg_on: bool = ui._debug_open
 
 	match style:
 		1: # MOTORWAY_DIAL — daylight wash + centered cream card
 			ui.draw_rect(Rect2(Vector2.ZERO, s), Color(GRASS, 0.68))
 			var cw: float = minf(s.x - 76.0, 320.0)
-			var card := Rect2(cx - cw * 0.5, s.y * 0.28, cw, 316.0)
+			var card := Rect2(cx - cw * 0.5, s.y * 0.25, cw, 362.0)
 			_shadow_rrect(ui, card, 26.0, CREAM, HAIRLINE, 1.0, 0.16, 5.0)
 			ui._text_b("PAUSED", Vector2(card.position.x, card.position.y + 48.0), card.size.x, 28, INK, HORIZONTAL_ALIGNMENT_CENTER)
 			var res := Rect2(card.position.x + 24.0, card.position.y + 72.0, card.size.x - 48.0, 54.0)
@@ -839,8 +802,12 @@ static func _draw_pause(ui, s: Vector2, style: int) -> void:
 			ui._text_b("OFF" if muted else "ON", Vector2(sbtn.position.x + 42.0, sbtn.get_center().y + 5.0), sbtn.size.x - 50.0, 13, MUTED_INK if muted else INK, HORIZONTAL_ALIGNMENT_CENTER)
 			_draw_haptics_icon(ui, Vector2(hbtn.position.x + 26.0, hbtn.get_center().y), 9.0, MUTED_INK if no_hap else INK, no_hap)
 			ui._text_b("OFF" if no_hap else "ON", Vector2(hbtn.position.x + 42.0, hbtn.get_center().y + 5.0), hbtn.size.x - 50.0, 13, MUTED_INK if no_hap else INK, HORIZONTAL_ALIGNMENT_CENTER)
-			var rst := Rect2(card.position.x + 24.0, card.position.y + 216.0, card.size.x - 48.0, 38.0)
-			var mnu := Rect2(card.position.x + 24.0, card.position.y + 262.0, card.size.x - 48.0, 38.0)
+			var dbg := Rect2(card.position.x + 24.0, card.position.y + 212.0, card.size.x - 48.0, 38.0)
+			ui._pause_btns["debug"] = dbg
+			ui._rrect(dbg, Color(GOLD, 0.18) if dbg_on else Color(INK, 0.05), 19.0, Color(GOLD, 0.8) if dbg_on else HAIRLINE, 1.3)
+			ui._text_b("DEBUG: %s" % ("ON" if dbg_on else "OFF"), Vector2(dbg.position.x, dbg.position.y + 24.0), dbg.size.x, 13, INK, HORIZONTAL_ALIGNMENT_CENTER)
+			var rst := Rect2(card.position.x + 24.0, card.position.y + 260.0, card.size.x - 48.0, 38.0)
+			var mnu := Rect2(card.position.x + 24.0, card.position.y + 306.0, card.size.x - 48.0, 38.0)
 			ui._pause_btns["restart"] = rst
 			ui._pause_btns["menu"] = mnu
 			ui._rrect(rst, Color(0, 0, 0, 0), 19.0, HAIRLINE, 1.3)
@@ -851,7 +818,7 @@ static func _draw_pause(ui, s: Vector2, style: int) -> void:
 		2: # FLOATING_ISLANDS — medium scrim + circular icon toggles
 			ui.draw_rect(Rect2(Vector2.ZERO, s), Color("1e232c", 0.50))
 			var cw2: float = minf(s.x - 76.0, 320.0)
-			var card2 := Rect2(cx - cw2 * 0.5, s.y * 0.28, cw2, 314.0)
+			var card2 := Rect2(cx - cw2 * 0.5, s.y * 0.25, cw2, 360.0)
 			_shadow_rrect(ui, card2, 28.0, CREAM, Color(0, 0, 0, 0), 0.0, 0.24, 6.0)
 			ui._text_b("PAUSED", Vector2(card2.position.x, card2.position.y + 46.0), card2.size.x, 26, INK, HORIZONTAL_ALIGNMENT_CENTER)
 			var res2 := Rect2(card2.position.x + 24.0, card2.position.y + 68.0, card2.size.x - 48.0, 52.0)
@@ -868,9 +835,13 @@ static func _draw_pause(ui, s: Vector2, style: int) -> void:
 			ui.draw_circle(h_c, 26.0, Color(INK, 0.08 if not no_hap else 0.04))
 			_draw_haptics_icon(ui, h_c, 11.0, MUTED_INK if no_hap else INK, no_hap)
 			ui._text_m("HAPTICS", Vector2(h_c.x - 36.0, h_c.y + 42.0), 72.0, 10, MUTED_INK, HORIZONTAL_ALIGNMENT_CENTER)
+			var dbg2 := Rect2(card2.position.x + 24.0, card2.position.y + 236.0, card2.size.x - 48.0, 38.0)
+			ui._pause_btns["debug"] = dbg2
+			ui._rrect(dbg2, Color(GOLD, 0.22) if dbg_on else Color(INK, 0.06), 19.0, Color(GOLD, 0.85) if dbg_on else HAIRLINE, 1.2)
+			ui._text_b("DEBUG STATS: %s" % ("ON" if dbg_on else "OFF"), Vector2(dbg2.position.x, dbg2.position.y + 24.0), dbg2.size.x, 12, INK, HORIZONTAL_ALIGNMENT_CENTER)
 			var bw2: float = (card2.size.x - 60.0) * 0.5
-			var rst2 := Rect2(card2.position.x + 24.0, card2.position.y + 240.0, bw2, 44.0)
-			var mnu2 := Rect2(rst2.end.x + 12.0, card2.position.y + 240.0, bw2, 44.0)
+			var rst2 := Rect2(card2.position.x + 24.0, card2.position.y + 286.0, bw2, 44.0)
+			var mnu2 := Rect2(rst2.end.x + 12.0, card2.position.y + 286.0, bw2, 44.0)
 			ui._pause_btns["restart"] = rst2
 			ui._pause_btns["menu"] = mnu2
 			ui._rrect(rst2, Color(INK, 0.07), 22.0)
@@ -880,7 +851,7 @@ static func _draw_pause(ui, s: Vector2, style: int) -> void:
 
 		3: # INK_TYPOGRAPHIC — Swiss cardless vertical list on frosted paper
 			ui.draw_rect(Rect2(Vector2.ZERO, s), Color("f5f6f0", 0.89))
-			var py3: float = s.y * 0.25
+			var py3: float = s.y * 0.22
 			ui._text_b("PAUSED", Vector2(0.0, py3), s.x, 38, INK, HORIZONTAL_ALIGNMENT_CENTER)
 			_draw_tricolor_rule(ui, cx, py3 + 14.0, 128.0, 4.0)
 			var rw3: float = minf(s.x - 96.0, 268.0)
@@ -888,16 +859,17 @@ static func _draw_pause(ui, s: Vector2, style: int) -> void:
 			ui._pause_btns["resume"] = res3
 			ui._rrect(res3, INK, 28.0)
 			ui._text_b("RESUME", Vector2(res3.position.x, res3.position.y + 35.0), res3.size.x, 18, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-			var list_y: float = py3 + 144.0
+			var list_y: float = py3 + 138.0
 			var rows3: Array = [
 				["sound", "SOUND", "OFF" if muted else "ON"],
 				["haptics", "HAPTICS", "OFF" if no_hap else "ON"],
+				["debug", "DEBUG", "ON" if dbg_on else "OFF"],
 				["restart", "RESTART", ""],
 				["menu", "MAIN MENU", ""],
 			]
 			for i in rows3.size():
 				var row: Array = rows3[i]
-				var rr := Rect2(cx - rw3 * 0.5, list_y + float(i) * 58.0, rw3, 46.0)
+				var rr := Rect2(cx - rw3 * 0.5, list_y + float(i) * 56.0, rw3, 46.0)
 				ui._pause_btns[row[0]] = rr
 				ui.draw_line(Vector2(rr.position.x, rr.end.y), Vector2(rr.end.x, rr.end.y), HAIRLINE, 1.2)
 				if str(row[2]) != "":
@@ -908,7 +880,7 @@ static func _draw_pause(ui, s: Vector2, style: int) -> void:
 
 		4: # TICKER_RIBBON — bottom-sheet drawer leaving upper city visible
 			ui.draw_rect(Rect2(Vector2.ZERO, s), Color("1e232c", 0.30))
-			var sh: float = 286.0 + bot
+			var sh: float = 340.0 + bot
 			var sheet := Rect2(0.0, s.y - sh, s.x, sh + 24.0)
 			_shadow_rrect(ui, sheet, 26.0, CREAM, Color(0, 0, 0, 0), 0.0, 0.18, -3.0)
 			ui._rrect(Rect2(cx - 22.0, sheet.position.y + 10.0, 44.0, 4.0), Color(INK, 0.18), 2.0)
@@ -926,8 +898,12 @@ static func _draw_pause(ui, s: Vector2, style: int) -> void:
 			ui._rrect(h4, Color(INK, 0.06), 14.0)
 			ui._text_b("SOUND: %s" % ("OFF" if muted else "ON"), Vector2(s4.position.x, s4.position.y + 29.0), s4.size.x, 13, MUTED_INK if muted else INK, HORIZONTAL_ALIGNMENT_CENTER)
 			ui._text_b("HAPTICS: %s" % ("OFF" if no_hap else "ON"), Vector2(h4.position.x, h4.position.y + 29.0), h4.size.x, 13, MUTED_INK if no_hap else INK, HORIZONTAL_ALIGNMENT_CENTER)
-			var rst4 := Rect2(24.0, sheet.position.y + 196.0, tw4, 46.0)
-			var mnu4 := Rect2(rst4.end.x + 12.0, sheet.position.y + 196.0, tw4, 46.0)
+			var dbg4 := Rect2(24.0, sheet.position.y + 196.0, s.x - 48.0, 42.0)
+			ui._pause_btns["debug"] = dbg4
+			ui._rrect(dbg4, Color(GOLD, 0.22) if dbg_on else Color(INK, 0.06), 14.0, Color(GOLD, 0.85) if dbg_on else HAIRLINE, 1.2)
+			ui._text_b("DEBUG STATS: %s" % ("ON" if dbg_on else "OFF"), Vector2(dbg4.position.x, dbg4.position.y + 26.0), dbg4.size.x, 13, INK, HORIZONTAL_ALIGNMENT_CENTER)
+			var rst4 := Rect2(24.0, sheet.position.y + 250.0, tw4, 46.0)
+			var mnu4 := Rect2(rst4.end.x + 12.0, sheet.position.y + 250.0, tw4, 46.0)
 			ui._pause_btns["restart"] = rst4
 			ui._pause_btns["menu"] = mnu4
 			ui._rrect(rst4, Color(0, 0, 0, 0), 14.0, HAIRLINE, 1.3)
@@ -935,18 +911,22 @@ static func _draw_pause(ui, s: Vector2, style: int) -> void:
 			ui._text_b("RESTART", Vector2(rst4.position.x, rst4.position.y + 29.0), rst4.size.x, 13, INK, HORIZONTAL_ALIGNMENT_CENTER)
 			ui._text_b("MENU", Vector2(mnu4.position.x, mnu4.position.y + 29.0), mnu4.size.x, 13, MUTED_INK, HORIZONTAL_ALIGNMENT_CENTER)
 
-		5: # THUMB_DOCK — floating bottom thumb deck with 4 circular icon buttons
+		5: # THUMB_DOCK — floating bottom thumb deck with circular icon buttons
 			ui.draw_rect(Rect2(Vector2.ZERO, s), Color("1e232c", 0.34))
 			var dw5: float = minf(s.x - 32.0, 404.0)
-			var deck5 := Rect2(cx - dw5 * 0.5, s.y - bot - 224.0, dw5, 198.0)
+			var deck5 := Rect2(cx - dw5 * 0.5, s.y - bot - 266.0, dw5, 240.0)
 			_shadow_rrect(ui, deck5, 28.0, CREAM, HAIRLINE, 1.0, 0.20, 4.0)
 			var res5 := Rect2(deck5.position.x + 18.0, deck5.position.y + 18.0, deck5.size.x - 36.0, 56.0)
 			ui._pause_btns["resume"] = res5
 			ui._rrect(res5, MINT, 28.0)
 			_draw_play_tri(ui, Vector2(cx - 56.0, res5.get_center().y), 9.0, Color.WHITE)
 			ui._text_b("RESUME", Vector2(res5.position.x + 14.0, res5.position.y + 35.0), res5.size.x - 14.0, 19, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+			var dbg5 := Rect2(deck5.position.x + 18.0, deck5.position.y + 84.0, deck5.size.x - 36.0, 34.0)
+			ui._pause_btns["debug"] = dbg5
+			ui._rrect(dbg5, Color(GOLD, 0.22) if dbg_on else Color(INK, 0.06), 17.0, Color(GOLD, 0.85) if dbg_on else HAIRLINE, 1.2)
+			ui._text_b("DEBUG: %s" % ("ON" if dbg_on else "OFF"), Vector2(dbg5.position.x, dbg5.position.y + 22.0), dbg5.size.x, 12, INK, HORIZONTAL_ALIGNMENT_CENTER)
 			var step5: float = (deck5.size.x - 36.0) / 4.0
-			var row_cy: float = deck5.position.y + 124.0
+			var row_cy: float = deck5.position.y + 162.0
 			var icons5: Array = [
 				["sound", "SOUND"],
 				["haptics", "HAPTICS"],

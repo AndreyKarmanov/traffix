@@ -42,11 +42,39 @@ var _cam := CameraRig.new()
 var _env := EnvironmentRenderer.new()
 var _cars := CarRenderer.new()
 var _particles := Particles.new()
-var _bulb_glow: Dictionary = {} # "node:arm" -> Vector3(red, amber, green) smooth LED glow
+var _bulb_glow: Dictionary = {} # node_id * 256 + arm_index -> Vector3(red, amber, green) smooth LED glow
 var _wait_ring_cd: Dictionary = {} # car.id -> seconds until next expanding notification ring
+var _active_arms_buf: Array = [] # reused scratch buffer for active incoming arms
 var _font: Font
 var _clock := 0.0
 var _steam_timer := 0.0
+var last_process_ms := 0.0
+var last_draw_ms := 0.0
+
+
+static func _glow_key(node_id: int, arm_index: int) -> int:
+	return node_id * 256 + arm_index
+
+
+static func _is_active_in_arm(arm) -> bool:
+	return arm.one_way != 1 and not arm.is_median and arm.in_lane != null and not arm.in_lane.one_way_closed and not arm.in_lane.is_median_bridge
+
+
+func debug_stats() -> Dictionary:
+	return {
+		"ground_cars": _cars.last_ground_count,
+		"bridge_cars": _cars.last_bridge_count,
+		"parking_anims": _cars.parking_count(),
+		"bevel_cache": _cars.bevel_cache_size(),
+		"particles": _particles.active_count(),
+		"road_rebuilds": _env.road_rebuild_count,
+		"building_rebuilds": _env.building_rebuild_count,
+		"scenery_rebuilds": _env.scenery_rebuild_count,
+		"road_rebuild_ms": _env.last_road_rebuild_ms,
+		"process_ms": last_process_ms,
+		"draw_ms": last_draw_ms,
+		"ppu": _cam.ppu,
+	}
 
 const MINT := Color("34b87a")
 const CORAL := Color("e05a4f")
@@ -79,11 +107,16 @@ func _compute_bounds(snap: bool = false) -> void:
 		return
 	# Tighter intersection-focused framing: frame tappable junctions, interior connecting roads/loops,
 	# and Parking Lots; let outer exit stubs and far houses bleed freely off-screen so lights stay big!
-	var tappables: Array = world.intersections.filter(func(n): return n.is_tappable())
-	var seed_pos: Vector2 = tappables[0].pos if not tappables.is_empty() else world.intersections[0].pos
+	var seed_pos: Vector2 = world.intersections[0].pos
+	var has_tappable: bool = false
 	var rect := Rect2(seed_pos, Vector2.ZERO)
-	for n in tappables:
-		rect = rect.expand(n.pos + Vector2(-10.5, -10.5)).expand(n.pos + Vector2(10.5, 10.5))
+	for n in world.intersections:
+		if n.is_tappable():
+			if not has_tappable:
+				seed_pos = n.pos
+				rect = Rect2(seed_pos, Vector2.ZERO)
+				has_tappable = true
+			rect = rect.expand(n.pos + Vector2(-10.5, -10.5)).expand(n.pos + Vector2(10.5, 10.5))
 	for r in world.roads:
 		if r.b != null:
 			for l in r.get("lanes", [r.lane_ab]):
@@ -158,14 +191,15 @@ func screen_to_world(p: Vector2) -> Vector2:
 func _process(delta: float) -> void:
 	if world == null:
 		return
+	var proc_t0: int = Time.get_ticks_usec()
 	var area := view_rect if view_rect.size.x > 0.0 else Rect2(Vector2.ZERO, get_viewport_rect().size)
 	_cam.update(delta, area)
 	_env.update(delta)
 	_particles.update(delta)
 	_cars.update(delta)
 	_clock += delta
-	# Smooth 3-bulb LED crossfades
-	var fade_k := 1.0 - exp(-18.0 * delta)
+	# Smooth 3-bulb LED crossfades (integer keys, zero string allocs)
+	var fade_k: float = 1.0 - exp(-18.0 * delta)
 	for n in world.intersections:
 		if n.control != 0 or not n.is_tappable():
 			continue
@@ -173,7 +207,7 @@ func _process(delta: float) -> void:
 		for arm in n.arms:
 			if arm.one_way == 1 or arm.is_median:
 				continue
-			var key := "%d:%d" % [n.id, arm.index]
+			var key: int = _glow_key(n.id, arm.index)
 			var is_g: bool = n.light.is_green(arm.index)
 			var is_a: bool = clearing and n.light.phases[n.light.current].has(arm.index)
 			var tgt := Vector3(0.0 if (is_g or is_a) else 1.0, 1.0 if is_a else 0.0, 1.0 if is_g else 0.0)
@@ -182,35 +216,34 @@ func _process(delta: float) -> void:
 			else:
 				_bulb_glow[key] = (_bulb_glow[key] as Vector3).lerp(tgt, fade_k)
 
-	# Expanding waiting-car notification rings starting at ~70% patience (zero temp array allocs!)
+	# Single combined pass for waiting-car notification rings (70%+) and steam puffs (72%+)
+	_steam_timer -= delta
+	var do_steam: bool = _steam_timer <= 0.0
+	if do_steam:
+		_steam_timer = 0.28
 	for lane in world.lanes:
+		if lane.cars.is_empty():
+			continue
 		var bonus: float = lane.to_node.patience if lane.to_node != null else 0.0
 		var lim: float = maxf(world.wait_limit(bonus), 0.1)
+		var ring_thresh: float = lim * 0.70
+		var steam_thresh: float = lim * 0.72
 		for car in lane.cars:
 			if car.stopped and not car.urgent and not car.delivery and not car.crashed:
-				var ratio: float = car.wait_time / lim
-				if ratio >= 0.70:
-					var cd := float(_wait_ring_cd.get(car.id, 0.0)) - delta
+				if car.wait_time >= ring_thresh:
+					var cpos: Vector2 = car.cur_pos if car.has_pose else Geometry.car_pose(car, world.tuning).pos
+					var cd: float = float(_wait_ring_cd.get(car.id, 0.0)) - delta
 					if cd <= 0.0:
-						var is_crit := ratio >= 0.85
-						_particles.spawn_wait_ring(Geometry.car_pose(car, world.tuning).pos, CORAL if is_crit else GOLD, is_crit)
+						var is_crit: bool = car.wait_time >= lim * 0.85
+						_particles.spawn_wait_ring(cpos, CORAL if is_crit else GOLD, is_crit)
 						cd = 0.72 if is_crit else 1.15
 					_wait_ring_cd[car.id] = cd
+					if do_steam and car.wait_time > steam_thresh:
+						_particles.spawn_steam(cpos + Vector2(0, -1.2))
 				elif _wait_ring_cd.has(car.id):
 					_wait_ring_cd.erase(car.id)
 			elif _wait_ring_cd.has(car.id):
 				_wait_ring_cd.erase(car.id)
-
-	# Gentle impatience steam puffs from long-waiting cars (direct loop, zero alloc!)
-	_steam_timer -= delta
-	if _steam_timer <= 0.0:
-		_steam_timer = 0.28
-		for lane in world.lanes:
-			var bonus: float = lane.to_node.patience if lane.to_node != null else 0.0
-			var thresh: float = world.wait_limit(bonus) * 0.72
-			for car in lane.cars:
-				if car.stopped and not car.urgent and not car.delivery and car.wait_time > thresh:
-					_particles.spawn_steam(Geometry.car_pose(car, world.tuning).pos + Vector2(0, -1.2))
 
 	for e in world.drain_events():
 		match e.type:
@@ -342,12 +375,15 @@ func _process(delta: float) -> void:
 					ui.show_toast("VIP Rush!", GOLD)
 			"surge_warning":
 				_particles.spawn_tap_ripple(e.at, Color("e8925a"))
+	last_process_ms = float(Time.get_ticks_usec() - proc_t0) / 1000.0
 	queue_redraw()
 
 
 func _draw() -> void:
 	if world == null:
 		return
+	var draw_t0: int = Time.get_ticks_usec()
+	_env.ensure_meshes(world)
 	var screen_rect := Rect2(Vector2.ZERO, get_viewport_rect().size)
 	_env.draw_ground(self, screen_rect, world, _cam.offset, _cam.ppu, wave)
 	_env.draw_trees(self, _clock)
@@ -384,6 +420,7 @@ func _draw() -> void:
 	_particles.draw_particles(self)
 	_particles.draw_popups(self, _font, _cam.offset, _cam.ppu, INK)
 	draw_set_transform_matrix(Transform2D.IDENTITY)
+	last_draw_ms = float(Time.get_ticks_usec() - draw_t0) / 1000.0
 
 
 func _draw_controls(n) -> void:
@@ -437,7 +474,7 @@ func snap_signal_glow() -> void:
 		for arm in n.arms:
 			if arm.one_way == 1 or arm.is_median:
 				continue
-			var key := "%d:%d" % [n.id, arm.index]
+			var key: int = _glow_key(n.id, arm.index)
 			var is_g: bool = n.light.is_green(arm.index)
 			var is_a: bool = clearing and n.light.phases[n.light.current].has(arm.index)
 			_bulb_glow[key] = Vector3(0.0 if (is_g or is_a) else 1.0, 1.0 if is_a else 0.0, 1.0 if is_g else 0.0)
@@ -448,18 +485,17 @@ func _arm_glow(n, arm) -> Vector3:
 	var clearing: bool = light.state == TrafficLight.State.CLEARING
 	var is_green: bool = light.is_green(arm.index)
 	var is_amber: bool = clearing and light.phases[light.current].has(arm.index)
-	var key := "%d:%d" % [n.id, arm.index]
+	var key: int = _glow_key(n.id, arm.index)
 	var fallback := Vector3(0.0 if (is_green or is_amber) else 1.0, 1.0 if is_amber else 0.0, 1.0 if is_green else 0.0)
 	return _bulb_glow.get(key, fallback) as Vector3
 
 
 func _active_in_arms(n) -> Array:
-	var out: Array = []
+	_active_arms_buf.clear()
 	for arm in n.arms:
-		if arm.one_way == 1 or arm.is_median or arm.in_lane == null or arm.in_lane.one_way_closed or arm.in_lane.is_median_bridge:
-			continue
-		out.append(arm)
-	return out
+		if _is_active_in_arm(arm):
+			_active_arms_buf.append(arm)
+	return _active_arms_buf
 
 
 ## Real-world painted upgrade road markings (drawn under cars, independent of signal style).
@@ -737,11 +773,13 @@ func _draw_signal_compass(n) -> void:
 	draw_arc(c, r - 0.26, 0.0, TAU, 28, Color(1, 1, 1, 0.14), 0.14)
 
 	var entries: Array = []
-	for arm in _active_in_arms(n):
-		entries.append({"node": n, "arm": arm})
+	for arm in n.arms:
+		if _is_active_in_arm(arm):
+			entries.append({"node": n, "arm": arm})
 	if is_linked:
-		for arm in _active_in_arms(n.linked_partner):
-			entries.append({"node": n.linked_partner, "arm": arm})
+		for arm in n.linked_partner.arms:
+			if _is_active_in_arm(arm):
+				entries.append({"node": n.linked_partner, "arm": arm})
 
 	var any_green := false
 	var any_amber := false

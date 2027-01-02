@@ -115,21 +115,49 @@ func spawn_popup(pos: Vector2, text: String, col: Color, scale: float = 1.0, lif
 	_popups.append({"pos": pos, "text": text, "col": col, "age": 0.0, "life": life, "scale": scale})
 
 
+func active_count() -> int:
+	return _particles.size() + _rings.size() + _scorches.size() + _popups.size()
+
+
 func update(dt: float) -> void:
-	for p in _particles:
-		p.age += dt
-		p.pos += p.vel * dt
-		p.vel *= exp(-3.5 * dt)
-	_particles = _particles.filter(func(p): return p.age < p.life)
-	for r in _rings:
-		r.age += dt
-	_rings = _rings.filter(func(r): return r.age < r.life)
-	for sc in _scorches:
-		sc.age += dt
-	_scorches = _scorches.filter(func(sc): return sc.age < sc.life)
-	for pop in _popups:
-		pop.age += dt
-	_popups = _popups.filter(func(pop): return pop.age < pop.life)
+	if not _particles.is_empty():
+		var damp: float = exp(-3.5 * dt)
+		var i: int = _particles.size() - 1
+		while i >= 0:
+			var p: Dictionary = _particles[i]
+			var age: float = float(p.age) + dt
+			if age >= float(p.life):
+				var last: int = _particles.size() - 1
+				if i != last:
+					_particles[i] = _particles[last]
+				_particles.pop_back()
+			else:
+				p.age = age
+				var vel: Vector2 = p.vel
+				p.pos = (p.pos as Vector2) + vel * dt
+				p.vel = vel * damp
+			i -= 1
+	if not _rings.is_empty():
+		_tick_and_compact(_rings, dt)
+	if not _scorches.is_empty():
+		_tick_and_compact(_scorches, dt)
+	if not _popups.is_empty():
+		_tick_and_compact(_popups, dt)
+
+
+static func _tick_and_compact(arr: Array, dt: float) -> void:
+	var i: int = arr.size() - 1
+	while i >= 0:
+		var item: Dictionary = arr[i]
+		var age: float = float(item.age) + dt
+		if age >= float(item.life):
+			var last: int = arr.size() - 1
+			if i != last:
+				arr[i] = arr[last]
+			arr.pop_back()
+		else:
+			item.age = age
+		i -= 1
 
 
 func draw_scorches(ci: CanvasItem) -> void:

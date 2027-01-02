@@ -101,21 +101,63 @@ func _compute_tangents() -> void:
 		tangents[i] = avg.normalized()
 
 
+func _find_seg(s: float) -> int:
+	var n: int = points.size()
+	if n <= 2:
+		return 1
+	var lo: int = 1
+	var hi: int = n - 1
+	while lo < hi:
+		var mid: int = (lo + hi) >> 1
+		if cum[mid] < s:
+			lo = mid + 1
+		else:
+			hi = mid
+	return lo
+
+
+## Zero-allocation position query along the path (clamped).
+func point_at(s: float) -> Vector2:
+	s = clampf(s, 0.0, length)
+	var n: int = points.size()
+	if n < 2:
+		return points[0] if n == 1 else Vector2.ZERO
+	var i: int = _find_seg(s)
+	var seg: float = cum[i] - cum[i - 1]
+	var k: float = 0.0 if seg <= 0.0 else (s - cum[i - 1]) / seg
+	return points[i - 1].lerp(points[i], k)
+
+
+## Zero-allocation unit heading query along the path (clamped).
+func heading_at(s: float) -> Vector2:
+	s = clampf(s, 0.0, length)
+	var n: int = points.size()
+	if n < 2:
+		return Vector2.RIGHT
+	var i: int = _find_seg(s)
+	var seg: float = cum[i] - cum[i - 1]
+	var k: float = 0.0 if seg <= 0.0 else (s - cum[i - 1]) / seg
+	if tangents.size() == n:
+		var blended: Vector2 = tangents[i - 1].lerp(tangents[i], k)
+		if blended.length_squared() > 0.0001:
+			return blended.normalized()
+	return (points[i] - points[i - 1]).normalized()
+
+
 ## Returns {pos, heading} at distance s along the path (clamped).
 func pose(s: float) -> Dictionary:
 	s = clampf(s, 0.0, length)
-	if points.size() < 2:
-		return {"pos": points[0] if not points.is_empty() else Vector2.ZERO, "heading": Vector2.RIGHT}
-	var i := 1
-	while i < points.size() - 1 and cum[i] < s:
-		i += 1
-	var seg := cum[i] - cum[i - 1]
-	var k := 0.0 if seg <= 0.0 else (s - cum[i - 1]) / seg
-	var a := points[i - 1]
-	var b := points[i]
+	var n: int = points.size()
+	if n < 2:
+		return {"pos": points[0] if n == 1 else Vector2.ZERO, "heading": Vector2.RIGHT}
+	var i: int = _find_seg(s)
+	var seg: float = cum[i] - cum[i - 1]
+	var k: float = 0.0 if seg <= 0.0 else (s - cum[i - 1]) / seg
+	var a: Vector2 = points[i - 1]
+	var b: Vector2 = points[i]
 	var h: Vector2
-	if tangents.size() == points.size():
-		var blended := tangents[i - 1].lerp(tangents[i], k)
+	if tangents.size() == n:
+		var blended: Vector2 = tangents[i - 1].lerp(tangents[i], k)
 		h = blended.normalized() if blended.length_squared() > 0.0001 else (b - a).normalized()
 	else:
 		h = (b - a).normalized()

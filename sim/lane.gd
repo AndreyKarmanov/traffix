@@ -76,13 +76,13 @@ func is_one_way_solo() -> bool:
 
 func point_at(s: float) -> Vector2:
 	if path != null:
-		return path.pose(s).pos
+		return path.point_at(s)
 	return start + heading * clampf(s, 0.0, length)
 
 
 func heading_at(s: float) -> Vector2:
 	if path != null:
-		return path.pose(s).heading
+		return path.heading_at(s)
 	return heading
 
 

@@ -52,15 +52,42 @@ var _back_btn := Rect2()
 var _later_btn := Rect2()
 var _pause_btns: Dictionary = {}
 var _retry_btn := Rect2()
+var _debug_open := false
+var _debug_close_btn := Rect2()
+const DEBUG_HIST_CAP := 120
+var _dbg_ft_ms := PackedFloat32Array()
+var _dbg_head := 0
+var _dbg_count := 0
+var _dbg_sample_accum := 0.0
+var _shared_sb := StyleBoxFlat.new()
+var _shared_stripe_sb := StyleBoxFlat.new()
+var _last_ui_sig := 0
+var _ui_dirty := true
 var ui_style: int = UiStyle.FLOATING_ISLANDS
 var _toast_msg := ""
 var _toast_col := MINT
 var _toast_timer := 0.0
+var _toast_elapsed := 0.0
+var _draft_fade := 0.0
+var _placing_fade := 0.0
+
+
+func toggle_debug() -> void:
+	_debug_open = not _debug_open
+	if _debug_open and _dbg_ft_ms.size() != DEBUG_HIST_CAP:
+		_dbg_ft_ms.resize(DEBUG_HIST_CAP)
+		_dbg_ft_ms.fill(16.67)
+		_dbg_head = 0
+		_dbg_count = 0
+		_dbg_sample_accum = 0.0
+	_ui_dirty = true
+	queue_redraw()
 
 
 func set_ui_style(style: int) -> void:
 	ui_style = clampi(style, 0, UI_STYLE_NAMES.size() - 1)
 	_layout()
+	_ui_dirty = true
 	queue_redraw()
 
 
@@ -71,10 +98,8 @@ func snap_ui_state() -> void:
 	if run != null:
 		_score_shown = run.world.score()
 	_layout()
+	_ui_dirty = true
 	queue_redraw()
-var _toast_elapsed := 0.0
-var _draft_fade := 0.0
-var _placing_fade := 0.0
 
 
 func show_toast(msg: String, col: Color = MINT) -> void:
@@ -82,6 +107,8 @@ func show_toast(msg: String, col: Color = MINT) -> void:
 	_toast_col = col
 	_toast_timer = 2.6
 	_toast_elapsed = 0.0
+	_ui_dirty = true
+	queue_redraw()
 
 
 func setup(p_run, p_view, p_main, best := 0, p_sfx = null) -> void:
@@ -145,6 +172,7 @@ func _layout() -> void:
 		var m_top: float = _safe_top + 64.0
 		var m_bot: float = _safe_bottom + 24.0
 		view.view_rect = Rect2(0, m_top, s.x, maxf(100.0, s.y - m_top - m_bot))
+	_ui_dirty = true
 
 
 func _clear_placing() -> void:
@@ -162,38 +190,84 @@ func _clear_placing() -> void:
 
 func _process(delta: float) -> void:
 	_clock += delta
-	_bump = maxf(_bump - delta * 4.5, 0.0)
+	var animating: bool = false
+	if _bump > 0.0:
+		_bump = maxf(_bump - delta * 4.5, 0.0)
+		animating = true
 	if _toast_timer > 0.0:
 		_toast_elapsed += delta
-	_toast_timer = maxf(_toast_timer - delta, 0.0)
+		_toast_timer = maxf(_toast_timer - delta, 0.0)
+		animating = true
+	if _debug_open:
+		if _dbg_ft_ms.size() != DEBUG_HIST_CAP:
+			_dbg_ft_ms.resize(DEBUG_HIST_CAP)
+			_dbg_ft_ms.fill(16.67)
+		var ms: float = delta * 1000.0
+		_dbg_ft_ms[_dbg_head] = ms
+		_dbg_head = (_dbg_head + 1) % DEBUG_HIST_CAP
+		_dbg_count = mini(_dbg_count + 1, DEBUG_HIST_CAP)
+		_dbg_sample_accum += delta
+		animating = true
 	if run != null:
+		var prev_df: float = _draft_fade
 		if run.state == Run.State.DRAFTING:
 			_draft_fade = move_toward(_draft_fade, 1.0, delta / 0.18)
 		else:
 			_draft_fade = move_toward(_draft_fade, 0.0, delta / 0.16)
+		if _draft_fade != prev_df:
+			animating = true
+		var prev_pf: float = _placing_fade
 		if run.state == Run.State.PLACING:
 			_placing_fade = move_toward(_placing_fade, 1.0, delta / 0.16)
 		else:
 			_placing_fade = move_toward(_placing_fade, 0.0, delta / 0.14)
+		if _placing_fade != prev_pf:
+			animating = true
 		var score: int = run.world.score()
 		if score != _score_shown:
 			_score_shown = score
 			_bump = 1.0
+			animating = true
 		if run.state == Run.State.OVER:
 			_over_clock += delta
 			if score > _best and not _new_best:
 				_new_best = _best > 0
+			animating = true
+		elif run.state == Run.State.TITLE:
+			animating = true
 		if run.state == Run.State.PLACING and _prev_state != Run.State.PLACING:
 			_begin_placing()
+			animating = true
 		elif run.state != Run.State.PLACING and _prev_state == Run.State.PLACING:
 			_clear_placing()
+			animating = true
 		if run.state != _prev_state:
 			_prev_state = run.state
 			_layout()
+			animating = true
 		if view != null:
 			view.pickups = run.pickups
 			view.show_first_tap_hint = (run.state == Run.State.PLAYING and not run._first_tap_done and run.wave == 1)
-	queue_redraw()
+		if run.world.combo > 1 or not run.world._ambulances.is_empty():
+			animating = true
+		var sig: int = score * 31
+		sig = (sig * 31) ^ int(run.state)
+		sig = (sig * 31) ^ int(run.world.lives)
+		sig = (sig * 31) ^ int(run.wave)
+		sig = (sig * 31) ^ int(round(run.wave_progress() * 100.0))
+		sig = (sig * 31) ^ int(run.world.combo)
+		sig = (sig * 31) ^ int(_hover + 2)
+		sig = (sig * 31) ^ (1 if run._first_tap_done else 0)
+		sig = (sig * 31) ^ (2 if not run.pickups.is_empty() else 0)
+		if sfx != null:
+			sig = (sig * 31) ^ (4 if sfx.muted else 0)
+			sig = (sig * 31) ^ (8 if sfx.haptics_enabled else 0)
+		if sig != _last_ui_sig:
+			_last_ui_sig = sig
+			animating = true
+	if _ui_dirty or animating:
+		_ui_dirty = false
+		queue_redraw()
 
 
 # --- Input (True Multi-Touch + Desktop Mouse, zero double-firing) -------------
@@ -224,6 +298,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _press(pos: Vector2) -> void:
+	if _debug_open and _debug_close_btn.has_point(pos):
+		toggle_debug()
+		return
 	match run.state:
 		Run.State.TITLE:
 			if _play_btn.has_point(pos):
@@ -241,9 +318,15 @@ func _press(pos: Vector2) -> void:
 			elif _pause_btns.get("sound", Rect2()).has_point(pos):
 				if sfx != null:
 					sfx.toggle_mute()
+				_ui_dirty = true
 			elif _pause_btns.get("haptics", Rect2()).has_point(pos):
 				if sfx != null:
 					sfx.toggle_haptics()
+				_ui_dirty = true
+			elif _pause_btns.get("debug", Rect2()).has_point(pos):
+				if sfx != null:
+					sfx.play_card_pick()
+				toggle_debug()
 			elif _pause_btns.get("restart", Rect2()).has_point(pos):
 				main.new_game(false)
 			elif _pause_btns.get("menu", Rect2()).has_point(pos):
@@ -349,6 +432,8 @@ func _draw() -> void:
 	var s := _size()
 	if ui_style != UiStyle.BASELINE:
 		UiStyles.draw(self, s, ui_style)
+		if _debug_open:
+			_draw_debug_overlay(s)
 		return
 	match run.state:
 		Run.State.TITLE:
@@ -374,6 +459,8 @@ func _draw() -> void:
 				draw_rect(Rect2(Vector2.ZERO, s), Color(0.11, 0.13, 0.17, 0.78 * _draft_fade))
 			if _toast_timer > 0.0:
 				_draw_toast(s)
+	if _debug_open:
+		_draw_debug_overlay(s)
 
 
 func _draw_toast(s: Vector2) -> void:
@@ -388,12 +475,25 @@ func _draw_toast(s: Vector2) -> void:
 
 
 func _rrect(r: Rect2, col: Color, radius: float = 14.0, border_col: Color = Color(0, 0, 0, 0), border_w: float = 0.0) -> void:
-	var sb := StyleBoxFlat.new()
+	var sb: StyleBoxFlat = _shared_sb
 	sb.bg_color = col
-	sb.set_corner_radius_all(int(radius))
+	var rad: int = int(radius)
+	sb.corner_radius_top_left = rad
+	sb.corner_radius_top_right = rad
+	sb.corner_radius_bottom_right = rad
+	sb.corner_radius_bottom_left = rad
 	if border_w > 0.0:
+		var bw: int = maxi(1, int(border_w))
 		sb.border_color = border_col
-		sb.set_border_width_all(int(border_w))
+		sb.border_width_left = bw
+		sb.border_width_top = bw
+		sb.border_width_right = bw
+		sb.border_width_bottom = bw
+	else:
+		sb.border_width_left = 0
+		sb.border_width_top = 0
+		sb.border_width_right = 0
+		sb.border_width_bottom = 0
 	draw_style_box(sb, r)
 
 
@@ -548,10 +648,16 @@ func _draw_draft(s: Vector2) -> void:
 		# Card shadow + clean cream container + Mint left accent stripe
 		_rrect(Rect2(r.position + Vector2(0, 6), r.size), Color(0, 0, 0, 0.36 * df), 20.0)
 		_rrect(r, Color(CREAM, df), 20.0)
-		var stripe := StyleBoxFlat.new()
+		var stripe: StyleBoxFlat = _shared_stripe_sb
 		stripe.bg_color = Color(MINT, df)
 		stripe.corner_radius_top_left = 20
 		stripe.corner_radius_bottom_left = 20
+		stripe.corner_radius_top_right = 0
+		stripe.corner_radius_bottom_right = 0
+		stripe.border_width_left = 0
+		stripe.border_width_top = 0
+		stripe.border_width_right = 0
+		stripe.border_width_bottom = 0
 		draw_style_box(stripe, Rect2(r.position.x, r.position.y, 10.0, r.size.y))
 
 		var cy := r.position.y + r.size.y * 0.5
@@ -594,16 +700,17 @@ func _draw_pause(s: Vector2) -> void:
 	draw_rect(Rect2(Vector2.ZERO, s), Color(0.1, 0.12, 0.16, 0.78))
 	var pw := minf(s.x - 80.0, 320.0)
 	var px := (s.x - pw) * 0.5
-	var py := s.y * 0.24
-	_rrect(Rect2(px - 20, py - 24, pw + 40, 420), CREAM, 26.0)
+	var py := s.y * 0.20
+	_rrect(Rect2(px - 20, py - 24, pw + 40, 484), CREAM, 26.0)
 	_text_b("PAUSED", Vector2(px, py + 24), pw, 32, INK, HORIZONTAL_ALIGNMENT_CENTER)
-
 	var sound_txt := "SOUND: OFF" if (sfx != null and sfx.muted) else "SOUND: ON"
 	var hap_txt := "HAPTICS: OFF" if (sfx != null and not sfx.haptics_enabled) else "HAPTICS: ON"
+	var dbg_txt := "DEBUG: ON" if _debug_open else "DEBUG: OFF"
 	var items := [
 		["resume", "RESUME", MINT],
 		["sound", sound_txt, Color("4895ef")],
 		["haptics", hap_txt, Color("4895ef")],
+		["debug", dbg_txt, Color("374151") if not _debug_open else GOLD],
 		["restart", "RESTART RUN", Color("f08a24")],
 		["menu", "MAIN MENU", Color("6b7280")],
 	]
@@ -719,3 +826,99 @@ func _card_icon(id: String, c: Vector2, r: float) -> void:
 			_heart(c, r * 1.1, w)
 		_:
 			draw_line(c + Vector2(-r * 1.3, r * 0.9), c + Vector2(r * 1.3, -r * 0.9), w, r * 0.9)
+
+
+func _draw_debug_overlay(s: Vector2) -> void:
+	var cw: float = minf(s.x - 24.0, 320.0)
+	var ch: float = 178.0
+	var x0: float = 12.0
+	var y0: float = _safe_top + (78.0 if ui_style == UiStyle.BASELINE else 64.0)
+	var panel := Rect2(x0, y0, cw, ch)
+	_rrect(panel, Color(0.11, 0.13, 0.17, 0.88), 14.0, Color(1.0, 1.0, 1.0, 0.16), 1.0)
+
+	# Close button (top-right)
+	_debug_close_btn = Rect2(panel.end.x - 30.0, panel.position.y + 4.0, 26.0, 26.0)
+	var xc: Vector2 = _debug_close_btn.get_center()
+	draw_line(xc + Vector2(-5.0, -5.0), xc + Vector2(5.0, 5.0), Color(1, 1, 1, 0.7), 2.0, true)
+	draw_line(xc + Vector2(5.0, -5.0), xc + Vector2(-5.0, 5.0), Color(1, 1, 1, 0.7), 2.0, true)
+
+	# Compute ring buffer stats (avg/max frame time, min FPS)
+	var n: int = _dbg_count
+	var sum_ms: float = 0.0
+	var max_ms: float = 0.0
+	var cur_ms: float = 16.67
+	if n > 0 and _dbg_ft_ms.size() == DEBUG_HIST_CAP:
+		var latest_idx: int = (_dbg_head - 1 + DEBUG_HIST_CAP) % DEBUG_HIST_CAP
+		cur_ms = _dbg_ft_ms[latest_idx]
+		for i in n:
+			var idx: int = (_dbg_head - n + i + DEBUG_HIST_CAP) % DEBUG_HIST_CAP
+			var v: float = _dbg_ft_ms[idx]
+			sum_ms += v
+			if v > max_ms:
+				max_ms = v
+	var avg_ms: float = (sum_ms / float(n)) if n > 0 else cur_ms
+	var fps_cur: int = int(round(Engine.get_frames_per_second()))
+	var fps_avg: int = int(round(1000.0 / maxf(avg_ms, 0.1)))
+	var draw_calls: int = int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+	var prims: int = int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
+	var mem_mb: float = float(Performance.get_monitor(Performance.MEMORY_STATIC)) / 1048576.0
+
+	var stats: Dictionary = view.debug_stats() if (view != null and view.has_method("debug_stats")) else {}
+	var gc: int = int(stats.get("ground_cars", 0))
+	var bc: int = int(stats.get("bridge_cars", 0))
+	var pa: int = int(stats.get("parking_anims", 0))
+	var ptc: int = int(stats.get("particles", 0))
+	var rrb: int = int(stats.get("road_rebuilds", 0))
+	var brb: int = int(stats.get("building_rebuilds", 0))
+	var srb: int = int(stats.get("scenery_rebuilds", 0))
+	var bvc: int = int(stats.get("bevel_cache", 0))
+	var proc_ms: float = float(stats.get("process_ms", 0.0))
+	var drw_ms: float = float(stats.get("draw_ms", 0.0))
+	var ppu: float = float(stats.get("ppu", 0.0))
+
+	var fps_col: Color = MINT if fps_cur >= 55 else (GOLD if fps_cur >= 30 else CORAL)
+	_text_b("DEBUG  %d FPS" % fps_cur, Vector2(x0 + 10.0, y0 + 20.0), cw - 44.0, 13, fps_col)
+	_text_m("avg %d  |  %.1fms  pk %.1fms" % [fps_avg, avg_ms, max_ms], Vector2(x0 + 10.0, y0 + 36.0), cw - 20.0, 10, Color(1, 1, 1, 0.85))
+	_text_m("draws %d  prims %d  mem %.1fMB" % [draw_calls, prims, mem_mb], Vector2(x0 + 10.0, y0 + 50.0), cw - 20.0, 10, Color(1, 1, 1, 0.78))
+	_text_m("wv proc %.2fms  draw %.2fms  ppu %.1f" % [proc_ms, drw_ms, ppu], Vector2(x0 + 10.0, y0 + 64.0), cw - 20.0, 10, Color(1, 1, 1, 0.78))
+
+	var nodes_n: int = run.world.intersections.size() if run != null else 0
+	var lanes_n: int = run.world.lanes.size() if run != null else 0
+	var houses_n: int = run.world.houses.size() if run != null else 0
+	_text_m("cars %d (br %d pk %d)  fx %d" % [gc + bc, bc, pa, ptc], Vector2(x0 + 10.0, y0 + 78.0), cw - 20.0, 10, Color(1, 1, 1, 0.72))
+	_text_m("net %dn/%dl/%dh  rb r%d b%d s%d  bv %d" % [nodes_n, lanes_n, houses_n, rrb, brb, srb, bvc], Vector2(x0 + 10.0, y0 + 92.0), cw - 20.0, 10, Color(1, 1, 1, 0.72))
+
+	# Running frame-time graph
+	var gr := Rect2(x0 + 10.0, y0 + 100.0, cw - 20.0, 68.0)
+	_rrect(gr, Color(0.06, 0.08, 0.11, 0.85), 8.0, Color(1, 1, 1, 0.10), 1.0)
+	var scale_max: float = clampf(max_ms * 1.1, 40.0, 100.0)
+	var y_60: float = gr.end.y - 4.0 - (gr.size.y - 8.0) * (16.67 / scale_max)
+	var y_30: float = gr.end.y - 4.0 - (gr.size.y - 8.0) * (33.33 / scale_max)
+	if y_60 >= gr.position.y + 4.0 and y_60 <= gr.end.y - 4.0:
+		draw_line(Vector2(gr.position.x + 4.0, y_60), Vector2(gr.end.x - 4.0, y_60), Color(MINT, 0.40), 1.0)
+	if y_30 >= gr.position.y + 4.0 and y_30 <= gr.end.y - 4.0:
+		draw_line(Vector2(gr.position.x + 4.0, y_30), Vector2(gr.end.x - 4.0, y_30), Color(CORAL, 0.40), 1.0)
+
+	if n >= 2 and _dbg_ft_ms.size() == DEBUG_HIST_CAP:
+		var plot_w: float = gr.size.x - 8.0
+		var plot_h: float = gr.size.y - 8.0
+		var gx0: float = gr.position.x + 4.0
+		var gy1: float = gr.end.y - 4.0
+		var pts := PackedVector2Array()
+		pts.resize(n + 2)
+		pts[0] = Vector2(gx0, gy1)
+		for i in n:
+			var idx: int = (_dbg_head - n + i + DEBUG_HIST_CAP) % DEBUG_HIST_CAP
+			var v: float = clampf(_dbg_ft_ms[idx], 0.0, scale_max)
+			var px: float = gx0 + plot_w * float(i) / float(maxi(DEBUG_HIST_CAP - 1, 1))
+			var py: float = gy1 - plot_h * (v / scale_max)
+			pts[i + 1] = Vector2(px, py)
+		var last_x: float = pts[n].x
+		pts[n + 1] = Vector2(last_x, gy1)
+		var line_col: Color = MINT if cur_ms < 19.0 else (GOLD if cur_ms < 33.4 else CORAL)
+		draw_colored_polygon(pts, Color(line_col, 0.22))
+		var line_pts := pts.slice(1, n + 1)
+		draw_polyline(line_pts, line_col, 1.6, true)
+
+	_text_m("33ms", Vector2(gr.end.x - 36.0, clampf(y_30 - 3.0, gr.position.y + 10.0, gr.end.y - 16.0)), 32.0, 9, Color(CORAL, 0.85), HORIZONTAL_ALIGNMENT_RIGHT)
+	_text_m("16ms", Vector2(gr.end.x - 36.0, clampf(y_60 + 9.0, gr.position.y + 18.0, gr.end.y - 4.0)), 32.0, 9, Color(MINT, 0.85), HORIZONTAL_ALIGNMENT_RIGHT)
