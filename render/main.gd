@@ -83,6 +83,16 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			new_game(false)
 		elif event.keycode == KEY_G:
 			start_dev_gallery()
+		elif event.keycode == KEY_U:
+			var ui_styles: int = $Ui.UI_STYLE_NAMES.size()
+			$Ui.set_ui_style((int($Ui.ui_style) + 1) % ui_styles)
+			if $Ui.has_method("show_toast"):
+				$Ui.show_toast("UI: %s" % $Ui.UI_STYLE_NAMES[$Ui.ui_style], Color("e8a838"))
+		elif event.shift_pressed and event.keycode >= KEY_1 and event.keycode <= KEY_6:
+			var uidx: int = int(event.keycode - KEY_1)
+			$Ui.set_ui_style(uidx)
+			if $Ui.has_method("show_toast"):
+				$Ui.show_toast("UI: %s" % $Ui.UI_STYLE_NAMES[uidx], Color("e8a838"))
 		elif event.keycode == KEY_L:
 			var styles: int = $WorldView.SIGNAL_STYLE_NAMES.size()
 			$WorldView.signal_style = ($WorldView.signal_style + 1) % styles

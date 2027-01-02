@@ -5,6 +5,17 @@ extends Node2D
 ## Pause/Settings menu, upgraded Game Over screen, and true multi-touch input.
 
 const Run = preload("res://sim/run.gd")
+const UiStyles = preload("res://render/ui_styles.gd")
+
+enum UiStyle { BASELINE, MOTORWAY_DIAL, FLOATING_ISLANDS, INK_TYPOGRAPHIC, TICKER_RIBBON, THUMB_DOCK }
+const UI_STYLE_NAMES := [
+	"Current Dark Bars",
+	"Motorway Clock",
+	"Paper Capsules",
+	"Swiss Transit Ink",
+	"Slim Paper Strip",
+	"Thumb Deck",
+]
 
 const HEADER_H := 72.0
 const BAR_H := 42.0
@@ -41,15 +52,36 @@ var _back_btn := Rect2()
 var _later_btn := Rect2()
 var _pause_btns: Dictionary = {}
 var _retry_btn := Rect2()
+var ui_style: int = UiStyle.FLOATING_ISLANDS
 var _toast_msg := ""
 var _toast_col := MINT
 var _toast_timer := 0.0
+
+
+func set_ui_style(style: int) -> void:
+	ui_style = clampi(style, 0, UI_STYLE_NAMES.size() - 1)
+	_layout()
+	queue_redraw()
+
+
+func snap_ui_state() -> void:
+	_bump = 0.0
+	_toast_timer = 0.0
+	_clock = 0.0
+	if run != null:
+		_score_shown = run.world.score()
+	_layout()
+	queue_redraw()
+var _toast_elapsed := 0.0
+var _draft_fade := 0.0
+var _placing_fade := 0.0
 
 
 func show_toast(msg: String, col: Color = MINT) -> void:
 	_toast_msg = msg
 	_toast_col = col
 	_toast_timer = 2.6
+	_toast_elapsed = 0.0
 
 
 func setup(p_run, p_view, p_main, best := 0, p_sfx = null) -> void:
@@ -61,6 +93,8 @@ func setup(p_run, p_view, p_main, best := 0, p_sfx = null) -> void:
 	_new_best = false
 	_over_clock = 0.0
 	_score_shown = 0
+	_draft_fade = 0.0
+	_placing_fade = 0.0
 	_prev_state = run.state
 	_clear_placing()
 	_layout()
@@ -97,8 +131,20 @@ func _layout() -> void:
 	var bot := BAR_H + _safe_bottom
 	if run != null and run.state == Run.State.TITLE:
 		view.view_rect = Rect2(0, 0, s.x, s.y)
-	else:
+	elif ui_style == UiStyle.BASELINE:
 		view.view_rect = Rect2(0, top, s.x, maxf(100.0, s.y - top - bot))
+	elif ui_style == UiStyle.TICKER_RIBBON:
+		var r_top: float = 46.0 + _safe_top
+		var r_bot: float = _safe_bottom
+		view.view_rect = Rect2(0, r_top, s.x, maxf(100.0, s.y - r_top - r_bot))
+	elif ui_style == UiStyle.THUMB_DOCK:
+		var t_top: float = _safe_top + 64.0
+		var t_bot: float = _safe_bottom + 72.0
+		view.view_rect = Rect2(0, t_top, s.x, maxf(100.0, s.y - t_top - t_bot))
+	else:
+		var m_top: float = _safe_top + 64.0
+		var m_bot: float = _safe_bottom + 24.0
+		view.view_rect = Rect2(0, m_top, s.x, maxf(100.0, s.y - m_top - m_bot))
 
 
 func _clear_placing() -> void:
@@ -117,8 +163,18 @@ func _clear_placing() -> void:
 func _process(delta: float) -> void:
 	_clock += delta
 	_bump = maxf(_bump - delta * 4.5, 0.0)
+	if _toast_timer > 0.0:
+		_toast_elapsed += delta
 	_toast_timer = maxf(_toast_timer - delta, 0.0)
 	if run != null:
+		if run.state == Run.State.DRAFTING:
+			_draft_fade = move_toward(_draft_fade, 1.0, delta / 0.18)
+		else:
+			_draft_fade = move_toward(_draft_fade, 0.0, delta / 0.16)
+		if run.state == Run.State.PLACING:
+			_placing_fade = move_toward(_placing_fade, 1.0, delta / 0.16)
+		else:
+			_placing_fade = move_toward(_placing_fade, 0.0, delta / 0.14)
 		var score: int = run.world.score()
 		if score != _score_shown:
 			_score_shown = score
@@ -291,6 +347,9 @@ func _draw() -> void:
 	if run == null:
 		return
 	var s := _size()
+	if ui_style != UiStyle.BASELINE:
+		UiStyles.draw(self, s, ui_style)
+		return
 	match run.state:
 		Run.State.TITLE:
 			_draw_title(s)
@@ -311,16 +370,19 @@ func _draw() -> void:
 		_:
 			_draw_header(s)
 			_draw_bottom_bar(s)
-			if run.state == Run.State.EXPANDING:
-				_draw_expand_banner(s)
-			elif _toast_timer > 0.0:
+			if _draft_fade > 0.01:
+				draw_rect(Rect2(Vector2.ZERO, s), Color(0.11, 0.13, 0.17, 0.78 * _draft_fade))
+			if _toast_timer > 0.0:
 				_draw_toast(s)
 
 
 func _draw_toast(s: Vector2) -> void:
-	var a := clampf(_toast_timer / 0.45, 0.0, 1.0)
+	var fade_in := clampf(_toast_elapsed / 0.22, 0.0, 1.0)
+	var fade_out := clampf(_toast_timer / 0.45, 0.0, 1.0)
+	var a := minf(fade_in, fade_out)
+	var slide := (1.0 - fade_in) * -8.0
 	var w := clampf(_toast_msg.length() * 9.5 + 36.0, 180.0, s.x - 48.0)
-	var r := Rect2(s.x * 0.5 - w * 0.5, HEADER_H + _safe_top + 14.0, w, 36.0)
+	var r := Rect2(s.x * 0.5 - w * 0.5, HEADER_H + _safe_top + 14.0 + slide, w, 36.0)
 	_rrect(r, Color(INK, 0.88 * a), 18.0, Color(_toast_col, 0.9 * a), 1.5)
 	_text_b(_toast_msg, Vector2(r.position.x, r.position.y + 24.0), r.size.x, 14, Color(1, 1, 1, a), HORIZONTAL_ALIGNMENT_CENTER)
 
@@ -461,9 +523,10 @@ func _draw_expand_banner(s: Vector2) -> void:
 
 
 func _draw_draft(s: Vector2) -> void:
-	draw_rect(Rect2(Vector2.ZERO, s), Color(0.11, 0.13, 0.17, 0.78))
+	var df: float = clampf(_draft_fade, 0.0, 1.0)
+	draw_rect(Rect2(Vector2.ZERO, s), Color(0.11, 0.13, 0.17, 0.78 * df))
 	var top_y := HEADER_H + _safe_top + 46.0
-	_text_b("CHOOSE UPGRADE", Vector2(0, top_y), s.x, 28, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, true)
+	_text_b("CHOOSE UPGRADE", Vector2(0, top_y), s.x, 28, Color(1, 1, 1, df), HORIZONTAL_ALIGNMENT_CENTER, true)
 
 	_draft_rects.clear()
 	var card_w := minf(s.x - 36.0, 460.0)
@@ -478,15 +541,15 @@ func _draw_draft(s: Vector2) -> void:
 	for i in n:
 		var offer: Dictionary = run.draft_offers[i]
 		var cdef: Dictionary = run.card_def(offer.card)
-		var r := Rect2(card_x, start_y, card_w, card_h)
+		var r := Rect2(card_x, start_y + (1.0 - df) * 14.0, card_w, card_h)
 		start_y += card_h + gap
-		_draft_rects.append(r)
+		_draft_rects.append(Rect2(card_x, start_y - (card_h + gap), card_w, card_h))
 
 		# Card shadow + clean cream container + Mint left accent stripe
-		_rrect(Rect2(r.position + Vector2(0, 6), r.size), Color(0, 0, 0, 0.36), 20.0)
-		_rrect(r, CREAM, 20.0)
+		_rrect(Rect2(r.position + Vector2(0, 6), r.size), Color(0, 0, 0, 0.36 * df), 20.0)
+		_rrect(r, Color(CREAM, df), 20.0)
 		var stripe := StyleBoxFlat.new()
-		stripe.bg_color = MINT
+		stripe.bg_color = Color(MINT, df)
 		stripe.corner_radius_top_left = 20
 		stripe.corner_radius_bottom_left = 20
 		draw_style_box(stripe, Rect2(r.position.x, r.position.y, 10.0, r.size.y))
@@ -494,36 +557,37 @@ func _draw_draft(s: Vector2) -> void:
 		var cy := r.position.y + r.size.y * 0.5
 		var col := Color(cdef.get("color", "3a7fc9"))
 		var ic := Vector2(r.position.x + 58.0, cy)
-		draw_circle(ic, 31.0, col)
+		draw_circle(ic, 31.0, Color(col, df))
 		_card_icon(offer.card, ic, 12.5)
 
 		var text_x := r.position.x + 104.0
 		var text_w := r.size.x - 120.0
-		_text_b(cdef.get("name", offer.card), Vector2(text_x, cy - 5.0), text_w, 22, INK)
-		_text_m(cdef.get("desc", ""), Vector2(text_x, cy + 21.0), text_w, 15, Color("434a57"))
+		_text_b(cdef.get("name", offer.card), Vector2(text_x, cy - 5.0), text_w, 22, Color(INK, df))
+		_text_m(cdef.get("desc", ""), Vector2(text_x, cy + 21.0), text_w, 15, Color(Color("434a57"), df))
 
 	if run.can_dismiss_draft():
 		_later_btn = Rect2(s.x * 0.5 - 78.0, s.y - _safe_bottom - 66.0, 156.0, 44.0)
-		_rrect(_later_btn, Color(1, 1, 1, 0.16), 22.0, Color(1, 1, 1, 0.35), 1.5)
-		_text_b("LATER", Vector2(_later_btn.position.x, _later_btn.position.y + 28.0), _later_btn.size.x, 15, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+		_rrect(_later_btn, Color(1, 1, 1, 0.16 * df), 22.0, Color(1, 1, 1, 0.35 * df), 1.5)
+		_text_b("LATER", Vector2(_later_btn.position.x, _later_btn.position.y + 28.0), _later_btn.size.x, 15, Color(1, 1, 1, df), HORIZONTAL_ALIGNMENT_CENTER)
 	else:
 		_later_btn = Rect2()
 
 
 func _draw_placing_prompt(s: Vector2) -> void:
+	var pf: float = clampf(_placing_fade, 0.0, 1.0)
 	var def: Dictionary = run.card_def(run.placing)
 	var col := Color(def.get("color", "3a7fc9"))
-	var y := HEADER_H + _safe_top
-	draw_rect(Rect2(0, y, s.x, 84), Color(INK, 0.92))
-	draw_circle(Vector2(42, y + 42), 26, col)
+	var y := HEADER_H + _safe_top - (1.0 - pf) * 14.0
+	draw_rect(Rect2(0, y, s.x, 84), Color(INK, 0.92 * pf))
+	draw_circle(Vector2(42, y + 42), 26, Color(col, pf))
 	_card_icon(run.placing, Vector2(42, y + 42), 10.5)
-	_text_b(def.get("name", "").to_upper(), Vector2(82, y + 36), s.x - 180, 22, Color.WHITE)
+	_text_b(def.get("name", "").to_upper(), Vector2(82, y + 36), s.x - 180, 22, Color(1, 1, 1, pf))
 	var hint := "Tap a glowing junction" if _kind == "intersection" else ("Tap a glowing road" if _kind == "road" else "Tap a + to build a road")
-	_text_m(hint, Vector2(82, y + 60), s.x - 180, 15, GOLD)
+	_text_m(hint, Vector2(82, y + 60), s.x - 180, 15, Color(GOLD, pf))
 
 	_back_btn = Rect2(s.x - 92, y + 22, 76, 40)
-	_rrect(_back_btn, Color(1, 1, 1, 0.16), 12.0)
-	_text_b("BACK", Vector2(_back_btn.position.x, _back_btn.position.y + 26), _back_btn.size.x, 15, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	_rrect(_back_btn, Color(1, 1, 1, 0.16 * pf), 12.0)
+	_text_b("BACK", Vector2(_back_btn.position.x, _back_btn.position.y + 26), _back_btn.size.x, 15, Color(1, 1, 1, pf), HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _draw_pause(s: Vector2) -> void:
